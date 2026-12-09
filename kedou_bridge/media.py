@@ -234,6 +234,7 @@ TRIM_DIR = os.path.join(os.path.dirname(paths.WORKFLOW_DIR), "kedou_trim")
 TRIM_CACHE_TTL = 7 * 24 * 60 * 60
 TRIM_CACHE_MAX_BYTES = 16 * 1024 ** 3
 TRIM_CACHE_MIN_AGE = 60 * 60
+TRIM_CANCEL_CHECK_PACKETS = 256
 _trim_locks = tuple(threading.Lock() for _ in range(16))
 _trim_cleanup_lock = threading.Lock()
 
@@ -305,19 +306,59 @@ def _prune_trim_cache(protect=None):
             total -= size
 
 
-def trimmed_video(path, trim_start=0, trim_end=None) -> dict:
-    """返回 {ok,path,copied,cache_key?}；无裁剪时原样返回源路径。
+def _probe_trim_window(source, path):
+    """读导出文件的视频包首末时间，换算成相对源起点的秒数；读不到返回 None。
+
+    裁剪缓存命中时没有复制循环可用，只能回读文件；导出文件沿用源时间戳，
+    所以要减去源视频流起点才和请求的秒数同一坐标系。
+    """
+    import av
+
+    try:
+        with av.open(source, mode="r") as src_container:
+            src_stream = next((s for s in src_container.streams if s.type == "video"), None)
+            if src_stream is None:
+                return None
+            origin = media_time_origin(src_container, src_stream, av)
+        with av.open(path, mode="r") as container:
+            stream = next((s for s in container.streams if s.type == "video"), None)
+            time_base = getattr(stream, "time_base", None) if stream is not None else None
+            if not time_base:
+                return None
+            first = last = None
+            for packet in container.demux(stream):
+                if packet.pts is None:
+                    continue
+                start = float(packet.pts * time_base)
+                duration = getattr(packet, "duration", None)
+                end = start + (float(duration * time_base) if duration else 0.0)
+                if first is None or start < first:
+                    first = start
+                if last is None or end > last:
+                    last = end
+            if first is None:
+                return None
+        return max(0.0, first - origin), max(0.0, last - origin)
+    except Exception:                                   # noqa: BLE001
+        return None
+
+
+def trimmed_video(path, trim_start=0, trim_end=None, should_cancel=None) -> dict:
+    """返回 {ok,path,copied,cache_key?,actual_start,actual_end,requested_start,requested_end}；无裁剪时原样返回源路径。
 
     有裁剪时仅复制视频/音频流到 user/default/kedou_trim，不重编码；seek 使用向前关键帧，
     保留预卷及终点前的 packet，并按 DTS 保留少量解码后卷，所以边界为关键帧近似。同目录临时文件写完并关闭后才
     原子 replace；进程内并发由锁串行化。无法裁剪时返回中文错误，不发布缓存文件。
+    actual_* 是导出文件真实覆盖的源时间窗口（相对源起点秒数），与请求值可能差出一个关键帧间隔。
+    should_cancel 返回真时立即停止复制并回 {ok:False,cancelled:True}，不发布缓存文件。
     """
     try:
         trim_start, trim_end = av_state._trim_seconds(trim_start, trim_end)
     except ValueError as exc:
         return {"ok": False, "error": av_state.public_error(str(exc))}
     if trim_start == 0 and trim_end is None:
-        return {"ok": True, "path": path, "copied": False}
+        return {"ok": True, "path": path, "copied": False, "actual_start": 0.0,
+                "actual_end": None, "requested_start": trim_start, "requested_end": trim_end}
 
     tmp = None
     try:
@@ -330,8 +371,14 @@ def trimmed_video(path, trim_start=0, trim_end=None) -> dict:
         with _trim_locks[int(cache_key[:2], 16) % len(_trim_locks)]:
             if os.path.isfile(cache_path):
                 _prune_trim_cache(cache_path)
+                window = _probe_trim_window(source, cache_path)
+                if window is None:
+                    print("[KeDou] 裁剪缓存边界回读失败，回退为请求值：%s" % cache_path)
+                actual_start, actual_end = window if window else (trim_start, trim_end)
                 return {"ok": True, "path": cache_path, "copied": False,
-                        "cache_key": cache_key}
+                        "cache_key": cache_key, "actual_start": actual_start,
+                        "actual_end": actual_end, "requested_start": trim_start,
+                        "requested_end": trim_end}
             os.makedirs(TRIM_DIR, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=TRIM_DIR, prefix=".kedou-trim-", suffix=cache_ext)
             os.close(fd)
@@ -341,6 +388,8 @@ def trimmed_video(path, trim_start=0, trim_end=None) -> dict:
             copied_window = 0
             copied_audio = 0
             has_audio = False
+            first_video = None
+            last_video = None
             with av.open(source, mode="r") as container:
                 video_stream = next((s for s in container.streams if s.type == "video"), None)
                 if video_stream is None:
@@ -372,8 +421,13 @@ def trimmed_video(path, trim_start=0, trim_end=None) -> dict:
                         has_b = int(getattr(getattr(s, "codec_context", None), "has_b_frames", 0) or 0)
                         reorder_margin[s.index] = max(0.05, (has_b * 2 + 1) / rate) if rate > 0 else 1.0
                     ended = set()
+                    packets_seen = 0
                     # 必须单次 demux：逐流 demux 共用输入游标，第二次调用会从 EOF 开始。
                     for packet in container.demux():
+                        packets_seen += 1
+                        if (should_cancel is not None and packets_seen % TRIM_CANCEL_CHECK_PACKETS == 0
+                                and should_cancel()):
+                            return {"ok": False, "cancelled": True, "error": "已取消"}
                         source_stream = getattr(packet, "stream", None)
                         output_stream = output_streams.get(getattr(source_stream, "index", None))
                         if output_stream is None or packet.pts is None:
@@ -396,6 +450,13 @@ def trimmed_video(path, trim_start=0, trim_end=None) -> dict:
                         # 提前按 pts 丢弃会导致短片段封包成功却解不出帧。
                         packet.stream = output_stream
                         output.mux(packet)
+                        if source_stream.type == "video":
+                            duration = getattr(packet, "duration", None)
+                            packet_end = timestamp + (float(duration * packet_time_base) if duration else 0.0)
+                            if first_video is None or timestamp < first_video:
+                                first_video = timestamp
+                            if last_video is None or packet_end > last_video:
+                                last_video = packet_end
                         if timestamp >= source_start and (source_end is None or timestamp < source_end):
                             if source_stream.type == "video":
                                 copied_window += 1
@@ -409,7 +470,10 @@ def trimmed_video(path, trim_start=0, trim_end=None) -> dict:
             tmp = None
             _prune_trim_cache(cache_path)
             return {"ok": True, "path": cache_path, "copied": True,
-                    "cache_key": cache_key}
+                    "cache_key": cache_key,
+                    "actual_start": max(0.0, first_video - origin),
+                    "actual_end": max(0.0, last_video - origin),
+                    "requested_start": trim_start, "requested_end": trim_end}
     except Exception as exc:                           # noqa: BLE001
         return {"ok": False, "error": "无法裁剪视频（不重编码，边界按关键帧近似）：%s" % exc}
     finally:
@@ -829,20 +893,34 @@ def _video_thumb_size(width, height, w, fit, mode, rotation):
             max(1, min(box[1], int(round(height * scale)))))
 
 
-def _make_video_thumb(src, base, w, fit="", mode=""):
-    """PyAV 顺序解码首帧；先按源帧预算拦截，再直接缩到目标尺寸。"""
+def _make_video_thumb(src, base, w, fit="", mode="", seek_time=0.0):
+    """PyAV 解码 seek_time 之后的第一帧；先按源帧预算拦截，再直接缩到目标尺寸。"""
     import av
     from PIL import Image
 
+    target = max(0.0, float(seek_time or 0.0))
     with av.open(src, mode="r") as container:
         stream = next((s for s in container.streams if s.type == "video"), None)
         if stream is None:
             raise ValueError("没有视频流")
         if _source_frame_memory(stream.width, stream.height) > AV_MEMORY_LIMIT:
             raise ValueError("视频源帧超过 AV 内存保护限制")
-        frame = next(container.decode(stream))
-        if _source_frame_memory(frame.width, frame.height) > AV_MEMORY_LIMIT:
-            raise ValueError("视频源帧超过 AV 内存保护限制")
+        if target > 0:
+            container.seek(int(target * 1000000), stream=stream, backward=True)
+        frame = None
+        for candidate in container.decode(stream):
+            if _source_frame_memory(candidate.width, candidate.height) > AV_MEMORY_LIMIT:
+                raise ValueError("视频源帧超过 AV 内存保护限制")
+            frame = candidate
+            if target <= 0:
+                break
+            stamp = getattr(candidate, "time", None)
+            if stamp is None and getattr(candidate, "pts", None) is not None:
+                stamp = float(candidate.pts * stream.time_base)
+            if stamp is None or float(stamp) + 1e-6 >= target:
+                break
+        if frame is None:
+            raise ValueError("没有可解码的视频帧")
         rotation = int(getattr(frame, "rotation", 0) or 0)
         out_w, out_h = _video_thumb_size(frame.width, frame.height, w, fit, mode, rotation)
         # 绝不要把完整大帧转成 numpy/PIL；让 PyAV 在 reformat 阶段直接缩到输出尺寸。

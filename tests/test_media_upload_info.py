@@ -505,6 +505,19 @@ class MediaUploadInfoTests(unittest.IsolatedAsyncioTestCase):
             "/ps/thumb?filename=tiny.mp4&type=input&w=64&mode=raw")).status, 200)
         self.assertEqual(set(self.thumbs.iterdir()), cached)
 
+    async def test_video_thumbnail_time_seek_and_cache_key(self):
+        path = self.make_video()
+        response = await self.upload(path.read_bytes(), "seek.mp4", "video/mp4", kind="video")
+        self.assertEqual(response.status, 200, await response.text())
+        first = await self.client.get("/ps/thumb?filename=seek.mp4&type=input&w=64&mode=raw")
+        later = await self.client.get("/ps/thumb?filename=seek.mp4&type=input&w=64&mode=raw&t=0.6")
+        self.assertEqual(first.status, 200)
+        self.assertEqual(later.status, 200)
+        self.assertNotEqual(await first.read(), await later.read())
+        self.assertGreaterEqual(len(list(self.thumbs.iterdir())), 2)
+        self.assertEqual((await self.client.get(
+            "/ps/thumb?filename=seek.mp4&type=input&w=64&t=nan")).status, 404)
+
     async def test_audio_upload_metadata_waveform_and_cache(self):
         path = self.make_audio()
         response = await self.upload(path.read_bytes(), "tone.wav", "audio/wav", kind="audio")
@@ -530,7 +543,8 @@ class MediaUploadInfoTests(unittest.IsolatedAsyncioTestCase):
         media = self.routes.media
         source = str(self.input / "missing.mp4")
         self.assertEqual(media.trimmed_video(source),
-                         {"ok": True, "path": source, "copied": False})
+                         {"ok": True, "path": source, "copied": False, "actual_start": 0.0,
+                          "actual_end": None, "requested_start": 0.0, "requested_end": None})
         self.assertFalse(self.trims.exists())
         for start, end in ((-1, None), (True, None), (float("nan"), None),
                            (0, -1), (1, 1), (2, 1), (0, "2")):
@@ -694,6 +708,67 @@ class MediaUploadInfoTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(cached["ok"], cached)
         self.assertFalse(cached["copied"])
         self.assertEqual(cached["path"], result["path"])
+
+    def test_trimmed_video_reports_actual_window_from_copied_packets(self):
+        media = self.routes.media
+        source = self.input / "bounds.mp4"
+        source.write_bytes(b"source")
+        module, _fake = fake_trim_av([FakeTrimPacket(pts) for pts in (0, 199, 200, 300, 499)])
+        with patch.dict(sys.modules, {"av": module}):
+            result = media.trimmed_video(str(source), trim_start=0.2, trim_end=0.5)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((result["requested_start"], result["requested_end"]), (0.2, 0.5))
+        self.assertAlmostEqual(result["actual_start"], 0.0)
+        self.assertAlmostEqual(result["actual_end"], 0.499)
+
+    def test_trimmed_video_actual_window_matches_exported_file(self):
+        try:
+            import av
+        except ImportError:
+            self.skipTest("av unavailable")
+        source = self.make_video()
+        media = self.routes.media
+        result = media.trimmed_video(str(source), trim_start=0.2, trim_end=0.5)
+        self.assertTrue(result["ok"], result)
+        with av.open(result["path"], mode="r") as container:
+            stream = container.streams.video[0]
+            starts, ends = [], []
+            for packet in container.demux(stream):
+                if packet.pts is None:
+                    continue
+                start = float(packet.pts * stream.time_base)
+                duration = getattr(packet, "duration", None)
+                starts.append(start)
+                ends.append(start + (float(duration * stream.time_base) if duration else 0.0))
+        self.assertTrue(starts)
+        self.assertAlmostEqual(result["actual_start"], min(starts), places=6)
+        self.assertAlmostEqual(result["actual_end"], max(ends), places=6)
+        self.assertLessEqual(result["actual_start"], 0.2 + 1e-6)
+        cached = media.trimmed_video(str(source), trim_start=0.2, trim_end=0.5)
+        self.assertTrue(cached["ok"], cached)
+        self.assertFalse(cached["copied"])
+        self.assertAlmostEqual(cached["actual_start"], result["actual_start"], places=6)
+        self.assertAlmostEqual(cached["actual_end"], result["actual_end"], places=6)
+
+    def test_trimmed_video_stops_on_should_cancel_without_publishing(self):
+        media = self.routes.media
+        source = self.input / "cancel.mp4"
+        source.write_bytes(b"source")
+        packets = [FakeTrimPacket(pts) for pts in range(0, 3000, 10)]
+        module, fake = fake_trim_av(packets)
+        calls = {"n": 0}
+
+        def should_cancel():
+            calls["n"] += 1
+            return True
+
+        with patch.dict(sys.modules, {"av": module}):
+            result = media.trimmed_video(str(source), trim_start=0.2, trim_end=2.5,
+                                         should_cancel=should_cancel)
+        self.assertEqual(result, {"ok": False, "cancelled": True, "error": "已取消"})
+        self.assertEqual(calls["n"], 1)
+        self.assertLess(len(fake.outputs[-1].packets), len(packets))
+        self.assertEqual(list(self.trims.iterdir()), [])
 
     def waveform_amplitudes(self, path):
         """从 PNG 的实际波形列读归一化幅值，避免只断言图片尺寸。"""

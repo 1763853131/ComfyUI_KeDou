@@ -2,10 +2,12 @@
 """长视频分段分析与流复制导出。
 
 快速引擎识别灰度缩帧上的硬切；可选 TransNetV2 或 OmniShotCut v1.5 高精度镜头检测。
-所有解码和文件复制都在单一后台线程执行；HTTP 路由不直接跑这些耗时操作。
+解码和文件复制在后台线程池执行（KEDOU_SEGMENTS_WORKERS，默认 2）；模型推理全局限并发 1，
+显存只够一份模型；HTTP 路由不直接跑这些耗时操作。
 """
 
 from collections import OrderedDict, deque
+import contextlib
 import copy
 import gc
 import hashlib
@@ -93,14 +95,35 @@ class _Job:
         }
 
 
-_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kedou-segments")
+def _worker_count():
+    try:
+        value = int(os.environ.get("KEDOU_SEGMENTS_WORKERS", ""))
+    except (TypeError, ValueError):
+        return 2
+    return max(1, min(8, value))
+
+
+WORKERS = _worker_count()
+_executor = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="kedou-segments")
 _jobs = OrderedDict()
 _jobs_lock = threading.RLock()
+_inference_lock = threading.Lock()
 
 
 def _check_cancel(job):
     if job.cancel_event.is_set():
         raise _Cancelled()
+
+
+@contextlib.contextmanager
+def _inference_slot(job):
+    """模型推理全局限并发 1；排队等锁期间仍响应取消。"""
+    while not _inference_lock.acquire(timeout=0.25):
+        _check_cancel(job)
+    try:
+        yield
+    finally:
+        _inference_lock.release()
 
 
 def _update_job(job, progress=None, stage=None):
@@ -494,11 +517,13 @@ def _analyze(job, source, mode, params):
     else:
         if params["engine"] == "transnet":
             _update_job(job, 0.08, "正在准备AI镜头检测")
-            segments = _detect_shots_model(src, duration, params, job)
+            with _inference_slot(job):
+                segments = _detect_shots_model(src, duration, params, job)
             _update_job(job, 0.9, "正在生成AI镜头分段")
         elif params["engine"] == "omnishotcut":
             _update_job(job, 0.08, "正在准备OmniShotCut高精度镜头检测")
-            segments = _detect_shots_omnishotcut(src, duration, params, job)
+            with _inference_slot(job):
+                segments = _detect_shots_omnishotcut(src, duration, params, job)
             _update_job(job, 0.9, "正在生成高精度镜头分段")
         else:
             _update_job(job, 0.08, "正在解码视频检测硬切")
@@ -1457,7 +1482,10 @@ def _export(job, source, segments):
             _ensure_source_unchanged(src, stat)
             _update_job(job, 0.05 + 0.9 * (index - 1) / total,
                         "正在导出第 %d/%d 段" % (index, total))
-            trimmed = media.trimmed_video(src, trim_start=segment["start"], trim_end=segment["end"])
+            trimmed = media.trimmed_video(src, trim_start=segment["start"], trim_end=segment["end"],
+                                          should_cancel=job.cancel_event.is_set)
+            if trimmed.get("cancelled"):
+                raise _Cancelled()
             if not trimmed.get("ok"):
                 raise ValueError(trimmed.get("error") or "视频流复制失败")
             _check_cancel(job)
@@ -1474,8 +1502,10 @@ def _export(job, source, segments):
                 "subfolder": source["subfolder"],
                 "tab": "input",
                 "kind": "video",
-                "start": segment["start"],
-                "end": segment["end"],
+                "start": trimmed.get("actual_start", segment["start"]),
+                "end": trimmed.get("actual_end", segment["end"]),
+                "requested_start": segment["start"],
+                "requested_end": segment["end"],
             })
             _update_job(job, 0.05 + 0.9 * index / total,
                         "正在导出第 %d/%d 段" % (index, total))

@@ -465,7 +465,7 @@ class SegmentBackendTests(unittest.TestCase):
         trim_dir = Path(self.tmp.name) / "trim"
         trim_dir.mkdir()
 
-        def trimmed(_path, trim_start=0, trim_end=None):
+        def trimmed(_path, trim_start=0, trim_end=None, should_cancel=None):
             target = trim_dir / ("trim-%s-%s.mp4" % (trim_start, trim_end))
             target.write_bytes(("segment %s-%s" % (trim_start, trim_end)).encode())
             return {"ok": True, "path": str(target), "copied": True}
@@ -483,11 +483,31 @@ class SegmentBackendTests(unittest.TestCase):
         self.assertEqual((self.input / "clip_seg002.mp4").read_bytes(), b"segment 1.0-2.0")
         self.assertEqual(job["result"]["items"], [
             {"name": "clip_seg001_库1.mp4", "filename": "clip_seg001_库1.mp4", "subfolder": "",
-             "tab": "input", "kind": "video", "start": 0.0, "end": 1.0},
+             "tab": "input", "kind": "video", "start": 0.0, "end": 1.0,
+             "requested_start": 0.0, "requested_end": 1.0},
             {"name": "clip_seg002.mp4", "filename": "clip_seg002.mp4", "subfolder": "",
-             "tab": "input", "kind": "video", "start": 1.0, "end": 2.0},
+             "tab": "input", "kind": "video", "start": 1.0, "end": 2.0,
+             "requested_start": 1.0, "requested_end": 2.0},
         ])
         self.assertFalse(list(self.input.glob(".kedou-segment-*")))
+
+    def test_export_reports_actual_trim_window_and_keeps_requested(self):
+        def trimmed(_path, trim_start=0, trim_end=None, should_cancel=None):
+            return {"ok": True, "path": str(self.source), "copied": True,
+                    "actual_start": trim_start - 0.5, "actual_end": trim_end + 0.25,
+                    "requested_start": trim_start, "requested_end": trim_end}
+
+        with patch.object(SEGMENTS.media, "_av_metadata", return_value={"duration": 10.0, "width": 96}), \
+                patch.object(SEGMENTS.media, "trimmed_video", side_effect=trimmed):
+            job_id = SEGMENTS.start_export({
+                "name": "clip.mp4", "subfolder": "", "tab": "input", "mode": "copy",
+                "segments": [{"start": 2, "end": 4}],
+            })
+            job = self.wait_job(job_id)
+        self.assertEqual(job["status"], "done", job)
+        item = job["result"]["items"][0]
+        self.assertEqual((item["start"], item["end"]), (1.5, 4.25))
+        self.assertEqual((item["requested_start"], item["requested_end"]), (2.0, 4.0))
 
     def test_export_validation_rejects_reencode_overlap_and_out_of_bounds(self):
         with self.assertRaisesRegex(ValueError, "copy"):
@@ -522,7 +542,7 @@ class SegmentBackendTests(unittest.TestCase):
         started = threading.Event()
         release = threading.Event()
 
-        def trimmed(_path, trim_start=0, trim_end=None):
+        def trimmed(_path, trim_start=0, trim_end=None, should_cancel=None):
             started.set()
             if not release.wait(3):
                 raise RuntimeError("测试导出未释放")
@@ -547,7 +567,7 @@ class SegmentBackendTests(unittest.TestCase):
         release = threading.Event()
         calls = {"n": 0}
 
-        def trimmed(_path, trim_start=0, trim_end=None):
+        def trimmed(_path, trim_start=0, trim_end=None, should_cancel=None):
             calls["n"] += 1
             if calls["n"] == 2:
                 second_started.set()
@@ -572,6 +592,77 @@ class SegmentBackendTests(unittest.TestCase):
             time.sleep(0.02)
         self.assertFalse((self.input / "clip_seg001.mp4").exists())
         self.assertFalse((self.input / "clip_seg002.mp4").exists())
+
+    def test_export_stops_inside_stream_copy_when_cancelled(self):
+        started = threading.Event()
+
+        def trimmed(_path, trim_start=0, trim_end=None, should_cancel=None):
+            started.set()
+            deadline = time.monotonic() + 3
+            while not should_cancel() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            return {"ok": False, "cancelled": True, "error": "已取消"}
+
+        with patch.object(SEGMENTS.media, "_av_metadata", return_value={"duration": 10.0, "width": 96}), \
+                patch.object(SEGMENTS.media, "trimmed_video", side_effect=trimmed):
+            job_id = SEGMENTS.start_export({
+                "name": "clip.mp4", "subfolder": "", "tab": "input", "mode": "copy",
+                "segments": [{"start": 0, "end": 1}],
+            })
+            self.assertTrue(started.wait(2))
+            self.assertTrue(SEGMENTS.cancel_job(job_id)["cancelled"])
+            job = self.wait_job(job_id)
+        self.assertEqual(job["status"], "cancelled")
+        self.assertFalse((self.input / "clip_seg001.mp4").exists())
+        self.assertFalse(list(self.input.glob(".kedou-segment-*")))
+
+    def test_worker_count_is_configurable_and_bounded(self):
+        with patch.dict(os.environ, {"KEDOU_SEGMENTS_WORKERS": "4"}):
+            self.assertEqual(SEGMENTS._worker_count(), 4)
+        for raw, expected in (("0", 1), ("99", 8), ("abc", 2), ("", 2)):
+            with patch.dict(os.environ, {"KEDOU_SEGMENTS_WORKERS": raw}):
+                self.assertEqual(SEGMENTS._worker_count(), expected)
+        self.assertGreaterEqual(SEGMENTS._executor._max_workers, 2)
+
+    def test_stream_copy_jobs_run_concurrently(self):
+        both = threading.Barrier(2, timeout=3)
+        published = []
+
+        def trimmed(_path, trim_start=0, trim_end=None, should_cancel=None):
+            both.wait()
+            target = self.input / ("trim-%s.mp4" % trim_start)
+            target.write_bytes(b"segment")
+            return {"ok": True, "path": str(target), "copied": True}
+
+        with patch.object(SEGMENTS.media, "_av_metadata", return_value={"duration": 10.0, "width": 96}), \
+                patch.object(SEGMENTS.media, "trimmed_video", side_effect=trimmed):
+            ids = [SEGMENTS.start_export({
+                "name": "clip.mp4", "subfolder": "", "tab": "input", "mode": "copy",
+                "segments": [{"start": start, "end": start + 1}],
+            }) for start in (0, 1)]
+            for job_id in ids:
+                published.append(self.wait_job(job_id))
+        self.assertEqual([job["status"] for job in published], ["done", "done"])
+
+    def test_model_inference_never_overlaps(self):
+        state = {"active": 0, "peak": 0}
+        guard = threading.Lock()
+
+        def detect(_src, _duration, _params, job):
+            with guard:
+                state["active"] += 1
+                state["peak"] = max(state["peak"], state["active"])
+            time.sleep(0.05)
+            with guard:
+                state["active"] -= 1
+            return [{"start": 0.0, "end": 10.0}]
+
+        with patch.object(SEGMENTS.media, "_av_metadata", return_value={"duration": 10.0, "width": 96}), \
+                patch.object(SEGMENTS, "_detect_shots_model", side_effect=detect):
+            ids = [SEGMENTS.start_analyze(self.body("shot", {"engine": "transnet"})) for _ in range(2)]
+            jobs = [self.wait_job(job_id) for job_id in ids]
+        self.assertEqual([job["status"] for job in jobs], ["done", "done"])
+        self.assertEqual(state["peak"], 1)
 
     def test_export_publish_failure_cleans_temporary_file(self):
         with patch.object(SEGMENTS.media, "_av_metadata", return_value={"duration": 10.0, "width": 96}), \
