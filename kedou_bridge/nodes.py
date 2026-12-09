@@ -581,13 +581,20 @@ def _video_frames(path, options, memory_limit=None, trim_start=0, trim_end=None)
     return torch.from_numpy(np.stack(selected, axis=0))
 
 
+AV_STATIC_OUTPUT_NAMES = tuple(
+    "%s_%d" % (kind, index)
+    for index in range(1, av_state.AV_SLOTS + 1)
+    for kind in ("video", "frames", "video_audio", "audio")
+)
+
+
 class KedouAVLoader:
     """蝌蚪音视频加载器：视频/音频各自多选，按可见语义端口输出最多八组。"""
 
     CATEGORY = "kedou"
     FUNCTION = "load"
     RETURN_TYPES = ("*",) * av_state.AV_OUTPUT_SLOTS
-    RETURN_NAMES = tuple("output_%d" % index for index in range(1, av_state.AV_OUTPUT_SLOTS + 1))
+    RETURN_NAMES = AV_STATIC_OUTPUT_NAMES
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -753,7 +760,7 @@ KedouAVLoader.DESCRIPTION = (
     "%d-slot static return contract. Normal "
     "mode emits up to %d video/audio groups; Batch mode queues one cursor-indexed group at a "
     "time and supports up to %d stored items. Select outputs picked items in click order; "
-    "an empty selection produces no output and is rejected. Video mode emits VIDEO; frames mode "
+    "an empty selection produces no output (all return slots are None). Video mode emits VIDEO; frames mode "
     "emits an IMAGE batch decoded in order. Enable video_audio to also decode each video's "
     "embedded audio track with the same trim window; videos without an audio stream emit "
     "None on that port. A video in the audio list still requires extract_audio=true. All "

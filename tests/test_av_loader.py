@@ -238,7 +238,6 @@ class AVLoaderTests(unittest.TestCase):
             dict(state([item("clip.mp4")]), videos=None),
             state(select=1),
             state(video_audio=1),
-            state(),
         )
         for raw in invalid:
             with self.subTest(raw=raw), self.assertRaises(ValueError):
@@ -285,9 +284,11 @@ class AVLoaderTests(unittest.TestCase):
         self.assertIn("segment_id 只能包含", self.nodes.av_state.public_error(
             "segment_id must contain 1-64 letters, digits, underscores or hyphens"))
 
-    def test_empty_and_frames_without_video_are_rejected(self):
-        self.assertIn("至少选择一个视频或音频",
-                      self.nodes.KedouAVLoader.VALIDATE_INPUTS(json.dumps(state())))
+    def test_empty_outputs_none_and_frames_without_video_are_rejected(self):
+        self.assertTrue(self.nodes.KedouAVLoader.VALIDATE_INPUTS(json.dumps(state())))
+        self.assertEqual(self.nodes.KedouAVLoader()._load(state()), (None,) * self.nodes.av_state.AV_OUTPUT_SLOTS)
+        self.assertEqual(self.nodes.KedouAVLoader()._load(state(mode="frames")),
+                         (None,) * self.nodes.av_state.AV_OUTPUT_SLOTS)
         self.assertIn("视频帧模式需要选择视频", self.nodes.KedouAVLoader.VALIDATE_INPUTS(
             json.dumps(state(audios=[item("voice.wav")], mode="frames"))))
 
@@ -446,8 +447,11 @@ class AVLoaderTests(unittest.TestCase):
 
         raw["picked_videos"] = ["input|missing.mp4"]
         raw["picked_audios"] = ["input|missing.wav"]
-        with self.assertRaisesRegex(ValueError, "at least one video or audio"):
-            self.nodes.av_state.parse_av_state(raw)
+        parsed = self.nodes.av_state.parse_av_state(raw)
+        self.assertEqual(parsed["effective_videos"], [])
+        self.assertEqual(parsed["effective_audios"], [])
+        self.assertEqual(parsed["pair_count"], 0)
+        self.assertEqual(self.nodes.av_state.output_layout(parsed), [])
         raw["picked_audios"] = ["input|music.mp3"]
         parsed = self.nodes.av_state.parse_av_state(raw)
         self.assertEqual(parsed["effective_videos"], [])
@@ -642,6 +646,9 @@ class AVLoaderTests(unittest.TestCase):
                          batch=True, cursor=1)
         with self.assertRaisesRegex(ValueError, "cursor is outside"):
             self.nodes.av_state.parse_av_state(selected)
+        empty_batch = self.nodes.av_state.parse_av_state(state(batch=True, cursor=9))
+        self.assertEqual(empty_batch["pair_count"], 0)
+        self.assertEqual(empty_batch["current_pair"], {"video": None, "audio": None})
 
     def test_frames_mode_outputs_frames_and_independent_audio(self):
         loader = self.nodes.KedouAVLoader()
@@ -1177,7 +1184,11 @@ class AVLoaderTests(unittest.TestCase):
         self.assertEqual(self.nodes.AV_SLOTS, 8)
         self.assertIs(self.nodes.NODE_CLASS_MAPPINGS["KedouAVLoader"], cls)
         self.assertEqual(cls.RETURN_TYPES, ("*",) * 32)
-        self.assertEqual(cls.RETURN_NAMES, tuple("output_%d" % index for index in range(1, 33)))
+        expected_names = tuple(
+            "%s_%d" % (kind, index)
+            for index in range(1, self.nodes.av_state.AV_SLOTS + 1)
+            for kind in ("video", "frames", "video_audio", "audio"))
+        self.assertEqual(cls.RETURN_NAMES, expected_names)
         self.assertEqual(cls.INPUT_TYPES()["required"]["media_state"][0], "STRING")
         self.assertIn("KedouImageLoader", self.nodes.NODE_CLASS_MAPPINGS)
         self.assertIn("KedouPromptBox", self.nodes.NODE_CLASS_MAPPINGS)

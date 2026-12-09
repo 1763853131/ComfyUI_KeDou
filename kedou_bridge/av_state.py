@@ -246,6 +246,7 @@ def parse_av_state(value) -> dict:
 
     返回完整 videos/audios（保留面板排列）及内部使用的 effective_*；选择模式
     只过滤 effective 列表，不改写原列表。任何批次都按两组列表的最大长度排队。
+    空列表是合法状态：输出布局为空，加载器按静态输出契约返回全 None。
     """
     if isinstance(value, str):
         try:
@@ -324,9 +325,7 @@ def parse_av_state(value) -> dict:
     legacy_pairs = value.get("legacy_pairs") is True or (
         "videos" not in value and "audios" not in value and batch and value.get("pairs") is not None)
     queue_length = len(value.get("pairs") or []) if legacy_pairs else max(len(effective_videos), len(effective_audios))
-    if not queue_length:
-        raise ValueError("Kedou AV Loader: at least one video or audio item is required")
-    if batch and cursor >= queue_length:
+    if queue_length and batch and cursor >= queue_length:
         raise ValueError("Kedou AV Loader: cursor is outside videos/audios")
 
     current_index = cursor if batch else 0
@@ -337,7 +336,7 @@ def parse_av_state(value) -> dict:
             "video": effective_videos[current_index] if current_index < len(effective_videos) else None,
             "audio": effective_audios[current_index] if current_index < len(effective_audios) else None,
         }
-    if mode == "frames" and current["video"] is None:
+    if queue_length and mode == "frames" and current["video"] is None:
         raise ValueError("Kedou AV Loader: frames mode requires a video item")
     return {
         "v": 2, "kind": "av", "videos": videos, "audios": audios,
@@ -347,7 +346,7 @@ def parse_av_state(value) -> dict:
         "port_order": port_order,
         "effective_videos": effective_videos, "effective_audios": effective_audios,
         "current_pair": current,
-        "pair_count": 1 if batch else min(queue_length, AV_SLOTS),
+        "pair_count": 1 if batch and queue_length else min(queue_length, AV_SLOTS),
     }
 
 
