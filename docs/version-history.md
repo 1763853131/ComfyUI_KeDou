@@ -205,6 +205,9 @@
 - 新增音频静音检测：`media.detect_silence(path, threshold_db, min_seconds)` 按 20ms 窗口 RMS 能量（dBFS）判定静音，连续时长不短于 `min_seconds` 才计入，开头与结尾的静音也算；返回 `{ok,duration,threshold_db,min_seconds,silences:[{start,end,seconds}],count,truncated}`。新增 `GET /ps/audio/silence`，在 `_thumb_pool` 里带 `_WAVEFORM_TIMEOUT` 超时跑，找不到文件 / 不是音视频回 404，阈值非法回 400。区间上限 `SILENCE_LIMIT`（2000），超出时 `truncated=true`。
   - 解码口径与 `_make_waveform` 一致（抽成 `_decode_audio_mono` 复用），但不落盘不画图；`rms` 为 0 时 `log10` 得 -inf，用 `np.maximum(rms, 1e-12)` 夹住并 `errstate(divide="ignore")` 避免告警。
   - 实测 10s 构造音频（0-2 有声 / 2-4 静音 / 4-6 有声 / 6-8.5 静音 / 8.5-10 有声）在 -20/-40/-60 dBFS 下均精确检出 2.000~4.000 与 6.000~8.500；`min_seconds` 过滤正确。
+- 新增图像裁剪：`media.crop_image(name, sub, tab, x, y, width, height, target_name, target_sub)` + `POST /ps/media/crop`。裁剪框落在 **EXIF 摆正后的可见坐标系**（`_oriented_image` 用 `ImageOps.exif_transpose`），与 `image_size` 报告的宽高一致，竖拍图不会裁错位置；越界夹到图内，完全越界报错；输出默认 `<原名>_crop.<ext>`，重名自动加序号绝不覆盖；先写 `.kedou-crop-*` 临时文件再 `os.replace`。像素上限 `CROP_MAX_PIXELS`（64M），JPEG 按 `CROP_JPEG_QUALITY`（95）转 RGB 存。
+  - ⚠️ `target_name` 含 `/` 或 `\` 一律拒绝：`_safe_upload_name` 会静默取 basename（不越界但语义误导，用户以为写到了别处），所以在它之前显式报错。`target_sub` 仍走 `_safe_subfolder` + `paths._under` 双重校验。
+  - 实测：200x100 蓝底左上 50x40 红块 → 裁出 50x40 且 (0,0) 为红；越界 150,60,100x100 → 夹成 50x40；Orientation=6 竖拍图 `image_size` 报 100x200，红块转到右上角，裁 (70,0,30x20) 命中红色（JPEG 有损，255 落 254，断言用通道容差）。
 - 修复空节点开启视频自带音频时 `video_audio_*` 端口被连接校验拒绝的问题。
 - 音频悬浮预览与裁切：播放/暂停、波形拖选起止、边缘调整、选区整体平移；选择模式下关闭预览避免挡点选。
 - 端口连接校验改为只认当前实际存在的语义端口，第 3 个及后续按连线长出的口不再受素材数量限制；新增空/有素材 × 视频/帧 × 音轨 × 批次 × 选择的 32 组合矩阵回归。

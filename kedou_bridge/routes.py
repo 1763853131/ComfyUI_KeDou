@@ -238,6 +238,24 @@ def register(routes):
                                          body.get("subfolder"), body.get("tab"))
         return compat.web.json_response(result, status=200 if result.get("ok") else 400)
 
+    @routes.post("/ps/media/crop")
+    async def ps_media_crop(request):
+        """POST /ps/media/crop {name, subfolder, tab, x, y, width, height, target_name?, target_sub?}
+        -> {ok, name, subfolder, tab, filename, width, height}
+
+        按可见坐标系（EXIF 摆正后）裁剪并写入 input 目录；同名不覆盖。失败回 400。
+        """
+        try:
+            body = await request.json()
+        except Exception:                                    # noqa: BLE001
+            body = {}
+        body = body if isinstance(body, dict) else {}
+        result = await asyncio.to_thread(
+            media.crop_image, body.get("name"), body.get("subfolder"), body.get("tab"),
+            body.get("x", 0), body.get("y", 0), body.get("width", 0), body.get("height", 0),
+            body.get("target_name") or "", body.get("target_sub") or "")
+        return compat.web.json_response(result, status=200 if result.get("ok") else 400)
+
     # ---- 图片排列预设：只存文件名/顺序，不复制图片 ----
     @routes.get("/ps/image-sets")
     async def ps_image_sets_list(request):

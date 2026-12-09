@@ -885,6 +885,133 @@ def _media_file(name, sub, tab):
     return path
 
 
+# ---------------------------------------------------------------- 图像裁剪
+# 裁剪框按「用户看到的图」算：EXIF 转过 90/270 度的图，存的是横向像素但显示是竖的，
+# 面板上量出来的框必须落在可见坐标系里，否则竖拍图裁出来位置全错。
+CROP_MAX_PIXELS = 64 * 1024 * 1024
+CROP_JPEG_QUALITY = 95
+
+
+def _oriented_image(src):
+    """打开图片并按 EXIF 方向摆正，返回 (Image, 原始格式)。失败抛异常。"""
+    from PIL import Image, ImageOps                    # noqa: PLC0415
+
+    with Image.open(src) as im:
+        fmt = str(im.format or "")
+        im.load()
+        try:
+            im = ImageOps.exif_transpose(im)
+        except Exception:                               # noqa: BLE001
+            pass                                        # EXIF 缺失或损坏：按存的宽高算
+    return im, fmt
+
+
+def crop_image(name, sub="", tab="input", x=0, y=0, width=0, height=0,
+               target_name="", target_sub="") -> dict:
+    """按可见坐标系裁剪图片并写入 input 目录。
+
+    x/y/width/height 是像素整数，落在 EXIF 摆正后的图上；越界部分会被夹到图内，
+    夹完宽度或高度为 0 则报错。输出文件名默认 `<原名>_crop.<ext>`，同名已存在时
+    自动加序号，绝不覆盖已有文件。
+    返回 {ok,name,subfolder,tab,width,height,path}。
+    """
+    try:
+        x = int(x)
+        y = int(y)
+        width = int(width)
+        height = int(height)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "裁剪框必须是整数像素"}
+    if width <= 0 or height <= 0:
+        return {"ok": False, "error": "裁剪宽高必须大于 0"}
+    if x < 0 or y < 0:
+        return {"ok": False, "error": "裁剪起点不能为负"}
+
+    src, used = _resolve_media_file(name, sub, tab)
+    if not src:
+        return {"ok": False, "error": "文件不存在，或不在输入/输出目录内"}
+    if not src.lower().endswith(MEDIA_EXTS["image"]):
+        return {"ok": False, "error": "不是图片文件"}
+
+    try:
+        im, fmt = _oriented_image(src)
+    except Exception as exc:                            # noqa: BLE001
+        return {"ok": False, "error": "图片读不出来：%s" % exc}
+
+    try:
+        full_w, full_h = im.size
+        if full_w * full_h > CROP_MAX_PIXELS:
+            return {"ok": False, "error": "图片超过裁剪尺寸上限（%d 像素）" % CROP_MAX_PIXELS}
+        left = min(x, full_w)
+        top = min(y, full_h)
+        right = min(x + width, full_w)
+        bottom = min(y + height, full_h)
+        if right <= left or bottom <= top:
+            return {"ok": False, "error": "裁剪框完全落在图片之外"}
+        out_w, out_h = right - left, bottom - top
+        cropped = im.crop((left, top, right, bottom))
+
+        in_dir, _out_dir = _media_dirs()
+        try:
+            safe_sub = _safe_subfolder(target_sub)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        directory = os.path.join(in_dir, safe_sub.replace("/", os.sep)) if safe_sub else in_dir
+        if not paths._under(in_dir, directory):
+            return {"ok": False, "error": "输出目录越界"}
+
+        stem, ext = os.path.splitext(os.path.basename(src))
+        ext = ext.lower() or ".png"
+        if target_name:
+            # 带路径分隔符的目标名一律拒绝：静默取 basename 虽然不会越界，但用户以为
+            # 写到了别处，语义上必须报错而不是悄悄改掉。
+            if "/" in str(target_name) or "\\" in str(target_name):
+                return {"ok": False, "error": "输出文件名不能包含路径分隔符"}
+            try:
+                safe_name = _safe_upload_name(target_name, "image")
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            base_stem, base_ext = os.path.splitext(safe_name)
+            ext = base_ext or ext
+        else:
+            base_stem = stem + "_crop"
+        os.makedirs(directory, exist_ok=True)
+        if not paths._under(in_dir, directory):
+            return {"ok": False, "error": "输出目录越界"}
+        # 绝不覆盖已有文件：重名时加序号。
+        filename = base_stem + ext
+        counter = 1
+        while os.path.exists(os.path.join(directory, filename)):
+            filename = "%s_%d%s" % (base_stem, counter, ext)
+            counter += 1
+        destination = os.path.join(directory, filename)
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".kedou-crop-", suffix=ext)
+        os.close(fd)
+        try:
+            save_kwargs = {}
+            if ext in (".jpg", ".jpeg"):
+                save_kwargs["quality"] = CROP_JPEG_QUALITY
+                cropped = cropped.convert("RGB")
+            cropped.save(tmp, **save_kwargs)
+            os.replace(tmp, destination)
+            tmp = None
+        finally:
+            if tmp is not None:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+    finally:
+        try:
+            im.close()
+        except Exception:                               # noqa: BLE001
+            pass
+
+    relative = os.path.relpath(destination, in_dir).replace("\\", "/")
+    return {"ok": True, "name": filename, "subfolder": safe_sub, "tab": "input",
+            "filename": relative, "width": out_w, "height": out_h, "path": destination}
+
+
 # ---------------------------------------------------------------- 原图尺寸
 # 悬浮预览要回答「这张图多大」，但缩略图是缩过的、媒体清单里的 size 是字节数，
 # 两处都拿不到像素宽高；让前端去读原图又意味着为看一个数字下载几 MB。

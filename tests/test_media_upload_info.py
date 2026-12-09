@@ -396,6 +396,94 @@ class MediaUploadInfoTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["ok"])
         self.assertIn("音频解码失败", result["error"])
 
+    def make_crop_source(self):
+        """200x100 蓝底、左上角 50x40 红块；另存一张 Orientation=6 的竖拍版。"""
+        normal = self.input / "wide.png"
+        im = Image.new("RGB", (200, 100), "blue")
+        for x in range(50):
+            for y in range(40):
+                im.putpixel((x, y), (255, 0, 0))
+        im.save(normal)
+        rotated = self.input / "rot.jpg"
+        exif = im.getexif()
+        exif[274] = 6
+        im.save(rotated, exif=exif, quality=95)
+        return normal, rotated
+
+    def test_crop_image_keeps_requested_region(self):
+        media = self.routes.media
+        self.make_crop_source()
+        result = media.crop_image("wide.png", "", "input", 0, 0, 50, 40)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((result["width"], result["height"]), (50, 40))
+        self.assertEqual(result["name"], "wide_crop.png")
+        self.assertEqual(result["tab"], "input")
+        with Image.open(result["path"]) as cropped:
+            self.assertEqual(cropped.size, (50, 40))
+            self.assertEqual(cropped.getpixel((0, 0)), (255, 0, 0))
+
+    def test_crop_image_clamps_box_to_image_bounds(self):
+        media = self.routes.media
+        self.make_crop_source()
+        result = media.crop_image("wide.png", "", "input", 150, 60, 100, 100)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((result["width"], result["height"]), (50, 40))
+
+    def test_crop_image_uses_exif_oriented_coordinates(self):
+        media = self.routes.media
+        self.make_crop_source()
+        # 存的是 200x100 + Orientation=6，显示为 100x200；红块被转到右上角。
+        info = media.image_size("rot.jpg", "", "input")
+        self.assertEqual((info["width"], info["height"]), (100, 200))
+        result = media.crop_image("rot.jpg", "", "input", 70, 0, 30, 20)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((result["width"], result["height"]), (30, 20))
+        with Image.open(result["path"]) as cropped:
+            # 这张是 JPEG，有损压缩会让 255 落到 254，按通道容差判断即可。
+            pixel = cropped.getpixel((0, 0))
+            self.assertGreater(pixel[0], 240)
+            self.assertLess(pixel[1], 20)
+            self.assertLess(pixel[2], 20)
+
+    def test_crop_image_never_overwrites_existing_file(self):
+        media = self.routes.media
+        self.make_crop_source()
+        names = [media.crop_image("wide.png", "", "input", 0, 0, 10, 10)["name"] for _ in range(3)]
+        self.assertEqual(len(set(names)), 3)
+        self.assertEqual(names[0], "wide_crop.png")
+
+    def test_crop_image_rejects_bad_parameters(self):
+        media = self.routes.media
+        self.make_crop_source()
+        cases = [
+            {"width": 0}, {"height": -1}, {"x": -5}, {"width": "x"},
+            {"x": 500, "y": 500, "width": 10, "height": 10},
+            {"target_name": "../evil.png"}, {"target_name": "sub/evil.png"},
+            {"target_sub": "../up"},
+        ]
+        for overrides in cases:
+            with self.subTest(overrides=overrides):
+                kwargs = {"x": 0, "y": 0, "width": 10, "height": 10}
+                kwargs.update(overrides)
+                result = media.crop_image("wide.png", "", "input", **kwargs)
+                self.assertFalse(result["ok"], result)
+                self.assertTrue(result["error"])
+
+    def test_crop_image_rejects_missing_and_non_image(self):
+        media = self.routes.media
+        missing = media.crop_image("nope.png", "", "input", 0, 0, 10, 10)
+        self.assertFalse(missing["ok"])
+        (self.input / "fake.png").write_bytes(b"not an image")
+        broken = media.crop_image("fake.png", "", "input", 0, 0, 10, 10)
+        self.assertFalse(broken["ok"])
+        self.assertIn("读不出来", broken["error"])
+
+    def test_crop_image_leaves_no_temporary_files(self):
+        media = self.routes.media
+        self.make_crop_source()
+        media.crop_image("wide.png", "", "input", 0, 0, 10, 10)
+        self.assertEqual([p.name for p in self.input.glob(".kedou-crop-*")], [])
+
     def test_fitted_thumbnail_pads_to_requested_box(self):
         dst = self.routes.media._make_thumb(
             str(self.input / "photo.png"), str(self.thumbs / "fit"), 96, "1x1")
@@ -578,6 +666,33 @@ class MediaUploadInfoTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(list(self.thumbs.iterdir())), 2)
         self.assertEqual((await self.client.get(
             "/ps/thumb?filename=seek.mp4&type=input&w=64&t=nan")).status, 404)
+
+    async def test_media_crop_route_writes_file(self):
+        self.make_crop_source()
+        response = await self.client.post("/ps/media/crop", json={
+            "name": "wide.png", "subfolder": "", "tab": "input",
+            "x": 0, "y": 0, "width": 50, "height": 40})
+        self.assertEqual(response.status, 200, await response.text())
+        data = await response.json()
+        self.assertTrue(data["ok"], data)
+        self.assertEqual((data["width"], data["height"]), (50, 40))
+        self.assertEqual(data["name"], "wide_crop.png")
+        with Image.open(self.input / data["name"]) as cropped:
+            self.assertEqual(cropped.size, (50, 40))
+
+    async def test_media_crop_route_rejects_bad_requests(self):
+        self.make_crop_source()
+        for payload in ({"name": "wide.png", "x": 0, "y": 0, "width": 0, "height": 10},
+                        {"name": "nope.png", "x": 0, "y": 0, "width": 10, "height": 10},
+                        {"name": "wide.png", "x": 0, "y": 0, "width": 10, "height": 10,
+                         "target_name": "../evil.png"}):
+            with self.subTest(payload=payload):
+                response = await self.client.post("/ps/media/crop", json=payload)
+                self.assertEqual(response.status, 400)
+                self.assertFalse((await response.json())["ok"])
+        response = await self.client.post("/ps/media/crop", data="{",
+                                          headers={"Content-Type": "application/json"})
+        self.assertEqual(response.status, 400)
 
     async def test_audio_silence_route_reports_gap(self):
         path = self.make_gapped_audio()
