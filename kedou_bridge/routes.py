@@ -539,6 +539,46 @@ def register(routes):
             return compat.web.Response(status=404)
         return compat.web.FileResponse(dst, headers=_THUMB_CACHE_HEADER)
 
+    @routes.get("/ps/audio/silence")
+    async def ps_audio_silence(request):
+        """GET /ps/audio/silence?filename=&subfolder=&type=input|output
+        &threshold_db=-40&min_seconds=0.3 -> {ok,duration,silences:[{start,end,seconds}],count}
+
+        找不到文件 / 不是音视频 = 404；阈值非法 = 400。分析在后台线程池跑，带超时。
+        """
+        qq = request.query
+        tab = "output" if str(qq.get("type") or "input") == "output" else "input"
+        src, _used = media._resolve_media_file(qq.get("filename"), qq.get("subfolder"), tab)
+        if not src:
+            return compat.web.json_response({"ok": False, "error": "文件不存在，或不在输入/输出目录内"},
+                                            status=404)
+        ext = os.path.splitext(src)[1].lower()
+        if ext not in media.MEDIA_EXTS["audio"] + media.MEDIA_EXTS["video"]:
+            return compat.web.json_response({"ok": False, "error": "不是支持的音频或视频文件"},
+                                            status=404)
+        try:
+            threshold_db = float(qq.get("threshold_db") or media.SILENCE_DEFAULT_THRESHOLD_DB)
+            min_seconds = float(qq.get("min_seconds") or media.SILENCE_MIN_SECONDS)
+        except (TypeError, ValueError):
+            return compat.web.json_response({"ok": False, "error": "threshold_db 与 min_seconds 必须是数字"},
+                                            status=400)
+        if not math.isfinite(threshold_db) or not math.isfinite(min_seconds) or min_seconds <= 0:
+            return compat.web.json_response({"ok": False, "error": "threshold_db 与 min_seconds 必须是有限数字，"
+                                                                   "min_seconds 需大于 0"}, status=400)
+        cancel = threading.Event()
+        try:
+            result = await asyncio.get_running_loop().run_in_executor(
+                _thumb_pool, media.detect_silence, src, threshold_db, min_seconds,
+                cancel, _WAVEFORM_TIMEOUT)
+        except asyncio.CancelledError:
+            cancel.set()
+            raise
+        except Exception as exc:                       # noqa: BLE001
+            return compat.web.json_response({"ok": False, "error": "静音检测失败：%s" % exc}, status=500)
+        if not result.get("ok"):
+            return compat.web.json_response(result, status=400)
+        return compat.web.json_response(result, headers={"Cache-Control": "no-cache"})
+
     @routes.get("/ps/imgsize")
     async def ps_imgsize(request):
         """GET /ps/imgsize?filename=&subfolder=&type=input|output

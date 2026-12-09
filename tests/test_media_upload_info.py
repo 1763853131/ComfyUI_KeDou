@@ -335,6 +335,67 @@ class MediaUploadInfoTests(unittest.IsolatedAsyncioTestCase):
                                      for i in range(4000)))
         return path
 
+    def make_gapped_audio(self):
+        """1s 有声 + 1s 静音 + 1s 有声：静音段应落在 1.0~2.0s。"""
+        path = self.input / "gapped.wav"
+        with wave.open(str(path), "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(8000)
+            frames = []
+            for i in range(24000):
+                loud = (i < 8000) or (i >= 16000)
+                value = int(12000 * ((i % 80) / 80 - 0.5)) if loud else 0
+                frames.append(value.to_bytes(2, "little", signed=True))
+            out.writeframes(b"".join(frames))
+        return path
+
+    def test_detect_silence_finds_known_gap(self):
+        media = self.routes.media
+        result = media.detect_silence(str(self.make_gapped_audio()), threshold_db=-40, min_seconds=0.3)
+        self.assertTrue(result["ok"], result)
+        self.assertAlmostEqual(result["duration"], 3.0, places=1)
+        self.assertEqual(result["count"], 1)
+        gap = result["silences"][0]
+        self.assertAlmostEqual(gap["start"], 1.0, places=1)
+        self.assertAlmostEqual(gap["end"], 2.0, places=1)
+        self.assertAlmostEqual(gap["seconds"], 1.0, places=1)
+        self.assertFalse(result["truncated"])
+
+    def test_detect_silence_min_seconds_filters_short_gaps(self):
+        media = self.routes.media
+        source = self.make_gapped_audio()
+        self.assertEqual(media.detect_silence(str(source), min_seconds=0.5)["count"], 1)
+        self.assertEqual(media.detect_silence(str(source), min_seconds=1.5)["count"], 0)
+
+    def test_detect_silence_continuous_tone_has_no_gap(self):
+        media = self.routes.media
+        result = media.detect_silence(str(self.make_audio()), threshold_db=-40, min_seconds=0.1)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["count"], 0)
+        self.assertEqual(result["silences"], [])
+
+    def test_detect_silence_rejects_bad_parameters(self):
+        media = self.routes.media
+        source = str(self.make_audio())
+        for kwargs in ({"threshold_db": "x"}, {"min_seconds": 0}, {"min_seconds": -1},
+                       {"threshold_db": float("nan")}, {"min_seconds": float("inf")}):
+            with self.subTest(kwargs=kwargs):
+                result = media.detect_silence(source, **kwargs)
+                self.assertFalse(result["ok"])
+                self.assertTrue(result["error"])
+
+    def test_detect_silence_reports_missing_audio_stream(self):
+        media = self.routes.media
+        try:
+            import av  # noqa: F401
+        except ImportError:
+            self.skipTest("av unavailable")
+        source = self.make_video()
+        result = media.detect_silence(str(source))
+        self.assertFalse(result["ok"])
+        self.assertIn("音频解码失败", result["error"])
+
     def test_fitted_thumbnail_pads_to_requested_box(self):
         dst = self.routes.media._make_thumb(
             str(self.input / "photo.png"), str(self.thumbs / "fit"), 96, "1x1")
@@ -517,6 +578,30 @@ class MediaUploadInfoTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(list(self.thumbs.iterdir())), 2)
         self.assertEqual((await self.client.get(
             "/ps/thumb?filename=seek.mp4&type=input&w=64&t=nan")).status, 404)
+
+    async def test_audio_silence_route_reports_gap(self):
+        path = self.make_gapped_audio()
+        response = await self.upload(path.read_bytes(), "gapped.wav", "audio/wav", kind="audio")
+        self.assertEqual(response.status, 200, await response.text())
+        data = await (await self.client.get(
+            "/ps/audio/silence?filename=gapped.wav&type=input&threshold_db=-40&min_seconds=0.3")).json()
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["count"], 1)
+        self.assertAlmostEqual(data["silences"][0]["start"], 1.0, places=1)
+        self.assertAlmostEqual(data["silences"][0]["end"], 2.0, places=1)
+
+    async def test_audio_silence_route_rejects_bad_requests(self):
+        missing = await self.client.get("/ps/audio/silence?filename=nope.wav&type=input")
+        self.assertEqual(missing.status, 404)
+        self.assertFalse((await missing.json())["ok"])
+        self.make_audio()
+        not_media = await self.client.get("/ps/audio/silence?filename=photo.png&type=input")
+        self.assertEqual(not_media.status, 404)
+        bad = await self.client.get("/ps/audio/silence?filename=tone.wav&type=input&min_seconds=0")
+        self.assertEqual(bad.status, 400)
+        self.assertFalse((await bad.json())["ok"])
+        bad_type = await self.client.get("/ps/audio/silence?filename=tone.wav&type=input&threshold_db=x")
+        self.assertEqual(bad_type.status, 400)
 
     async def test_audio_upload_metadata_waveform_and_cache(self):
         path = self.make_audio()

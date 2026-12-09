@@ -1111,6 +1111,116 @@ WAVEFORM_DIR = os.path.join(os.path.dirname(paths.WORKFLOW_DIR), "kedou_waveform
 WAVEFORM_WIDTH = 1024
 WAVEFORM_KEEP_DAYS = 30
 
+# ---------------------------------------------------------------- 静音检测
+# 分析窗口固定 20ms：足够短能定位语句间隙，足够长不会被单个采样抖动误判。
+SILENCE_WINDOW_SECONDS = 0.02
+SILENCE_MIN_SECONDS = 0.3
+SILENCE_DEFAULT_THRESHOLD_DB = -40.0
+SILENCE_LIMIT = 2000
+
+
+def _decode_audio_mono(src, cancel=None, deadline=None):
+    """解码整条音轨为单声道 float32 绝对值序列；返回 (samples, sample_rate)。
+
+    与波形共用同样的解码口径（PyAV 按帧转单声道），但不落盘、不画图。
+    """
+    import av
+    import numpy as np
+
+    chunks = []
+    rate = 0
+    with av.open(src, mode="r") as container:
+        stream = next((s for s in container.streams if s.type == "audio"), None)
+        if stream is None:
+            raise ValueError("没有音频流")
+        channels = int(stream.channels)
+        rate = int(stream.codec_context.sample_rate)
+        for frame in container.decode(stream):
+            if cancel is not None and cancel.is_set():
+                raise RuntimeError("静音检测已取消")
+            if deadline is not None and time.monotonic() > deadline:
+                raise TimeoutError("静音检测超时")
+            arr = np.abs(frame.to_ndarray().astype(np.float32, copy=False))
+            if arr.ndim == 1:
+                mono = arr
+            elif arr.ndim == 2 and arr.shape[0] == channels:
+                mono = np.max(arr, axis=0)
+            elif arr.ndim == 2 and arr.shape[1] == channels:
+                mono = np.max(arr, axis=1)
+            else:
+                mono = np.max(arr.reshape(-1, channels), axis=1)
+            mono = np.asarray(mono, dtype=np.float32)
+            if len(mono):
+                chunks.append(mono)
+    if not chunks or rate <= 0:
+        raise ValueError("音频没有可解码的采样")
+    return np.concatenate(chunks), rate
+
+
+def detect_silence(path, threshold_db=SILENCE_DEFAULT_THRESHOLD_DB,
+                   min_seconds=SILENCE_MIN_SECONDS, cancel=None, timeout=None) -> dict:
+    """按窗口 RMS 能量找出静音区间。
+
+    返回 {ok, duration, threshold_db, min_seconds, silences:[{start,end,seconds}], count}。
+    窗口能量低于阈值且连续时长不短于 min_seconds 才算静音；开头与结尾的静音也算。
+    threshold_db 是相对满刻度的 dBFS（-40 表示低于满刻度 40dB）。
+    """
+    try:
+        import numpy as np
+    except ImportError as exc:
+        return {"ok": False, "error": "numpy 不可用，无法检测静音：%s" % exc}
+    try:
+        threshold_db = float(threshold_db)
+        min_seconds = float(min_seconds)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "阈值与最小时长必须是数字"}
+    if not math.isfinite(threshold_db) or not math.isfinite(min_seconds):
+        return {"ok": False, "error": "阈值与最小时长必须是有限数字"}
+    if min_seconds <= 0:
+        return {"ok": False, "error": "最小时长必须大于 0"}
+    deadline = time.monotonic() + float(timeout) if timeout is not None else None
+    try:
+        samples, rate = _decode_audio_mono(path, cancel=cancel, deadline=deadline)
+    except Exception as exc:                           # noqa: BLE001
+        return {"ok": False, "error": "音频解码失败：%s" % exc}
+
+    duration = len(samples) / float(rate)
+    window = max(1, int(round(SILENCE_WINDOW_SECONDS * rate)))
+    usable = len(samples) // window * window
+    if usable <= 0:
+        return {"ok": True, "duration": duration, "threshold_db": threshold_db,
+                "min_seconds": min_seconds, "silences": [], "count": 0}
+    frames = samples[:usable].reshape(-1, window)
+    rms = np.sqrt(np.mean(np.square(frames), axis=1))
+    # 20*log10(rms) 在 rms 为 0 时是 -inf，视为静音；用极小值夹住避免告警。
+    with np.errstate(divide="ignore"):
+        levels = 20.0 * np.log10(np.maximum(rms, 1e-12))
+    quiet = levels < threshold_db
+
+    silences = []
+    start = None
+    for index, is_quiet in enumerate(quiet):
+        if is_quiet and start is None:
+            start = index
+        elif not is_quiet and start is not None:
+            begin = start * window / float(rate)
+            end = index * window / float(rate)
+            if end - begin >= min_seconds:
+                silences.append({"start": begin, "end": end, "seconds": end - begin})
+            start = None
+    if start is not None:
+        begin = start * window / float(rate)
+        end = duration
+        if end - begin >= min_seconds:
+            silences.append({"start": begin, "end": end, "seconds": end - begin})
+
+    truncated = len(silences) > SILENCE_LIMIT
+    if truncated:
+        silences = silences[:SILENCE_LIMIT]
+    return {"ok": True, "duration": duration, "threshold_db": threshold_db,
+            "min_seconds": min_seconds, "silences": silences, "count": len(silences),
+            "truncated": truncated}
+
 
 def _make_waveform(src, base, width=WAVEFORM_WIDTH, cancel=None, timeout=None):
     """PyAV 解码音频，按全局采样区间保留峰值；支持协作取消与解码超时。"""

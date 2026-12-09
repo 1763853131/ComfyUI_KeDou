@@ -202,6 +202,9 @@
 - 视频裁剪新增逐帧精度路径：`trimmed_video(..., precise=True)` 解码窗口内每一帧并重新编码（libx264 CRF 18 + AAC），`actual_start`/`actual_end` 等于请求值；默认仍走 stream copy（速度优先，边界按关键帧近似）。缓存键带 `precise`/`copy` 标记，两种产物互不命中。实测 30fps 请求 2.0–4.0s：stream copy 导出 65 帧、终点误差 +0.2s；逐帧精度导出 60 帧、误差 0。
   - 两个 PyAV 坑：`av.time_base` 是 int 1000000 而非 Fraction，直接 `float()` 会让换算方向反掉，统一用 `_as_fraction()`（优先 `numerator/denominator`）；输出流时间基默认等于帧率（1/6、1/24…），低帧率下会把窗口内偏移取整到整帧，固定成 `Fraction(1, 15360)` 才能原样保留。编码器必须先 `codec_context.open()` 才有真实时间基，且改 pts 时要同时设 `frame.time_base`，否则 pts 全部落回 0。
   - 取消检查点为每 `TRIM_PRECISE_CANCEL_CHECK_FRAMES`（64）帧一次，取消时不发布缓存文件。
+- 新增音频静音检测：`media.detect_silence(path, threshold_db, min_seconds)` 按 20ms 窗口 RMS 能量（dBFS）判定静音，连续时长不短于 `min_seconds` 才计入，开头与结尾的静音也算；返回 `{ok,duration,threshold_db,min_seconds,silences:[{start,end,seconds}],count,truncated}`。新增 `GET /ps/audio/silence`，在 `_thumb_pool` 里带 `_WAVEFORM_TIMEOUT` 超时跑，找不到文件 / 不是音视频回 404，阈值非法回 400。区间上限 `SILENCE_LIMIT`（2000），超出时 `truncated=true`。
+  - 解码口径与 `_make_waveform` 一致（抽成 `_decode_audio_mono` 复用），但不落盘不画图；`rms` 为 0 时 `log10` 得 -inf，用 `np.maximum(rms, 1e-12)` 夹住并 `errstate(divide="ignore")` 避免告警。
+  - 实测 10s 构造音频（0-2 有声 / 2-4 静音 / 4-6 有声 / 6-8.5 静音 / 8.5-10 有声）在 -20/-40/-60 dBFS 下均精确检出 2.000~4.000 与 6.000~8.500；`min_seconds` 过滤正确。
 - 修复空节点开启视频自带音频时 `video_audio_*` 端口被连接校验拒绝的问题。
 - 音频悬浮预览与裁切：播放/暂停、波形拖选起止、边缘调整、选区整体平移；选择模式下关闭预览避免挡点选。
 - 端口连接校验改为只认当前实际存在的语义端口，第 3 个及后续按连线长出的口不再受素材数量限制；新增空/有素材 × 视频/帧 × 音轨 × 批次 × 选择的 32 组合矩阵回归。
