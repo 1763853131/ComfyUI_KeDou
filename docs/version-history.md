@@ -194,6 +194,9 @@
 - AV 普通模式支持拖拽排序；缺文件校验改为部分失效放行、全部失效拦截，与图片加载器一致。
 - 新增 AV 排列预设：独立 `av_sets.json` 存储视频/音频列表、顺序、选择/批次状态与帧参数；节点底栏「排列」支持保存、加载、重命名和两步确认删除。
 - 长视频分段浮层 UI 重做：宽屏视频预览在左、参数在右，结果列表与底部操作区完整分组；窄屏自动堆叠。修复关闭按钮点击区域/事件和主按钮蓝字蓝底问题。
+- 导出片段回传真实时间边界：`trimmed_video` 用 `_probe_trim_window` 读导出文件视频包首末 pts，回传 `actual_start`/`actual_end` 并保留 `requested_start`/`requested_end`（实测起点最多早 1.5s、终点最多晚 0.3s）。seek 策略不变，避免破坏 B 帧可解码性。
+- 导出可中途取消：demux 循环每 `TRIM_CANCEL_CHECK_PACKETS`（256）个包查一次 `should_cancel`，命中即停且不发布缓存文件。任务池 worker 数改可配（`KEDOU_SEGMENTS_WORKERS`，默认 2，夹在 1–8），模型推理仍由 `_inference_slot` 全局限并发 1。
+- 分析缓存加清理：新增 `prune_cache(protect)` / `clear_cache()` 与 `POST /ps/video/segments/cache/clear`；`_write_cache` 写完即按 `CACHE_TTL`（30 天）+ `CACHE_MAX_BYTES`（2GB）+ `CACHE_MIN_AGE`（1 小时）清理，均可用环境变量覆盖。只动 `.json`，`.tmp` 与其他文件不碰；`protect` 保护刚写入的 key，清理失败只打日志不影响本次结果。缓存键已含 mode/params 与 shot 引擎 detector，换引擎不会命中旧结果。
 - 修复空节点开启视频自带音频时 `video_audio_*` 端口被连接校验拒绝的问题。
 - 音频悬浮预览与裁切：播放/暂停、波形拖选起止、边缘调整、选区整体平移；选择模式下关闭预览避免挡点选。
 - 端口连接校验改为只认当前实际存在的语义端口，第 3 个及后续按连线长出的口不再受素材数量限制；新增空/有素材 × 视频/帧 × 音轨 × 批次 × 选择的 32 组合矩阵回归。

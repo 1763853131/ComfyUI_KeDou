@@ -17,6 +17,7 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 import uuid
 import urllib.request
 import zipfile
@@ -27,6 +28,25 @@ from . import media, paths
 
 SEGMENTS_DIR = os.path.join(os.path.dirname(paths.WORKFLOW_DIR), "kedou_segments")
 CACHE_DIR = os.path.join(SEGMENTS_DIR, "cache")
+
+
+def _cache_number(name, default, minimum):
+    try:
+        value = float(os.environ.get(name, ""))
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(value) or value < minimum:
+        return default
+    return value
+
+
+# 分析缓存只写不清会持续吃磁盘：超过 TTL 的直接删，超出容量上限时再按 mtime 从旧到新
+# 淘汰，但至少一小时未动过的才删，避开正在写或刚写完的任务。
+CACHE_TTL = _cache_number("KEDOU_SEGMENTS_CACHE_TTL", 30 * 24 * 60 * 60, 0)
+CACHE_MAX_BYTES = _cache_number("KEDOU_SEGMENTS_CACHE_MAX_BYTES", 2 * 1024 ** 3, 0)
+CACHE_MIN_AGE = _cache_number("KEDOU_SEGMENTS_CACHE_MIN_AGE", 60 * 60, 0)
+_cache_cleanup_lock = threading.Lock()
+
 JOB_LIMIT = 128
 SEGMENT_LIMIT = 500
 SHOT_FRAME_SIZE = (96, 54)
@@ -485,12 +505,109 @@ def _load_cache(key, source_result, mode, params):
     return result if _valid_cached_result(result, source_result, mode, params) else None
 
 
+def _cache_entries():
+    """缓存目录里现有的 .json 条目：[(mtime, size, path)]，读不到目录返回空列表。"""
+    try:
+        names = os.listdir(CACHE_DIR)
+    except OSError:
+        return []
+    entries = []
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(CACHE_DIR, name)
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if not os.path.isfile(path):
+            continue
+        entries.append((st.st_mtime, st.st_size, path))
+    return entries
+
+
+def _remove_cache_file(path):
+    try:
+        size = os.stat(path).st_size
+    except OSError:
+        return 0
+    try:
+        os.remove(path)
+    except OSError:
+        return 0
+    return size
+
+
+def prune_cache(protect=None):
+    """清理分析缓存，返回 {"removed": n, "freed": 字节数}。
+
+    先删超过 TTL 的，再在超出容量上限时按 mtime 从旧到新淘汰；后者只动至少
+    CACHE_MIN_AGE 未改过的文件，避免删掉刚写入或正在被读的结果。protect 指定的
+    文件始终保留。读不到目录或删除失败都当无事发生，清理不能影响正常分析。
+    """
+    with _cache_cleanup_lock:
+        entries = _cache_entries()
+        if not entries:
+            return {"removed": 0, "freed": 0}
+        protected = os.path.abspath(protect) if protect else ""
+        now = time.time()
+        removed = 0
+        freed = 0
+        total = sum(size for _mtime, size, _path in entries)
+        kept = []
+        for mtime, size, path in sorted(entries):
+            if os.path.abspath(path) == protected:
+                kept.append((mtime, size, path))
+                continue
+            if CACHE_TTL > 0 and now - mtime >= CACHE_TTL:
+                got = _remove_cache_file(path)
+                if got:
+                    removed += 1
+                    freed += got
+                    total -= got
+                    continue
+            kept.append((mtime, size, path))
+        if CACHE_MAX_BYTES <= 0 or total <= CACHE_MAX_BYTES:
+            return {"removed": removed, "freed": freed}
+        for mtime, size, path in sorted(kept):
+            if total <= CACHE_MAX_BYTES:
+                break
+            if os.path.abspath(path) == protected:
+                continue
+            if CACHE_MIN_AGE > 0 and now - mtime < CACHE_MIN_AGE:
+                continue
+            got = _remove_cache_file(path)
+            if got:
+                removed += 1
+                freed += got
+                total -= got
+        return {"removed": removed, "freed": freed}
+
+
+def clear_cache():
+    """清空全部分析缓存，返回 {"removed": n, "freed": 字节数}。"""
+    with _cache_cleanup_lock:
+        removed = 0
+        freed = 0
+        for _mtime, _size, path in _cache_entries():
+            got = _remove_cache_file(path)
+            if got:
+                removed += 1
+                freed += got
+        return {"removed": removed, "freed": freed}
+
+
 def _write_cache(key, result):
     try:
         os.makedirs(CACHE_DIR, exist_ok=True)
         paths._dump_json_atomic(os.path.join(CACHE_DIR, key + ".json"), result)
     except OSError as exc:
         print("[KeDou] 分析缓存写入失败（本次结果仍可使用）：%s" % exc)
+        return
+    try:
+        prune_cache(protect=os.path.join(CACHE_DIR, key + ".json"))
+    except Exception as exc:  # noqa: BLE001
+        print("[KeDou] 分析缓存清理失败（不影响本次结果）：%s" % exc)
 
 
 def _analyze(job, source, mode, params):

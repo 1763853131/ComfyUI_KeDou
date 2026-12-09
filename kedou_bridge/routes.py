@@ -471,6 +471,15 @@ def register(routes):
             return compat.web.json_response({"ok": False, "error": "分段服务异常：%s" % exc}, status=500)
         return compat.web.json_response({"ok": True, "job_id": job_id})
 
+    @routes.post("/ps/video/segments/cache/clear")
+    async def ps_video_segments_cache_clear(request):
+        try:
+            result = await asyncio.to_thread(segments.clear_cache)
+        except Exception as exc:                           # noqa: BLE001
+            return compat.web.json_response({"ok": False, "error": "清空分析缓存失败：%s" % exc}, status=500)
+        return compat.web.json_response({"ok": True, "removed": result["removed"],
+                                         "freed": result["freed"]})
+
     @routes.get("/ps/waveform")
     async def ps_waveform(request):
         """GET /ps/waveform?filename=&subfolder=&type=...&w=1024 -> 音频峰值波形 PNG。"""

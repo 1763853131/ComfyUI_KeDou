@@ -356,6 +356,108 @@ class SegmentBackendTests(unittest.TestCase):
         self.assertEqual(job["status"], "done", job)
         self.assertEqual(len(job["result"]["segments"]), 3)
 
+    def _seed_cache(self, names, size=64, age=0.0):
+        """写一批缓存文件并把 mtime 往前拨 age 秒，返回 {name: path}。"""
+        self.cache.mkdir(exist_ok=True)
+        paths_by_name = {}
+        for name in names:
+            path = self.cache / (name + ".json")
+            path.write_bytes(b"x" * size)
+            if age:
+                stamp = time.time() - age
+                os.utime(path, (stamp, stamp))
+            paths_by_name[name] = path
+        return paths_by_name
+
+    def test_prune_cache_removes_entries_older_than_ttl(self):
+        fresh = self._seed_cache(["fresh"], age=0.0)
+        stale = self._seed_cache(["stale"], age=40 * 24 * 60 * 60)
+        with patch.object(SEGMENTS, "CACHE_TTL", 30 * 24 * 60 * 60), \
+                patch.object(SEGMENTS, "CACHE_MAX_BYTES", 0):
+            result = SEGMENTS.prune_cache()
+        self.assertEqual(result["removed"], 1)
+        self.assertEqual(result["freed"], 64)
+        self.assertTrue(fresh["fresh"].exists())
+        self.assertFalse(stale["stale"].exists())
+
+    def test_prune_cache_evicts_oldest_first_over_capacity(self):
+        old = self._seed_cache(["old"], size=100, age=3 * 60 * 60)
+        mid = self._seed_cache(["mid"], size=100, age=2 * 60 * 60)
+        new = self._seed_cache(["new"], size=100, age=90 * 60)
+        with patch.object(SEGMENTS, "CACHE_TTL", 0), \
+                patch.object(SEGMENTS, "CACHE_MAX_BYTES", 250), \
+                patch.object(SEGMENTS, "CACHE_MIN_AGE", 60 * 60):
+            result = SEGMENTS.prune_cache()
+        self.assertEqual(result["removed"], 1)
+        self.assertEqual(result["freed"], 100)
+        self.assertFalse(old["old"].exists())
+        self.assertTrue(mid["mid"].exists())
+        self.assertTrue(new["new"].exists())
+
+    def test_prune_cache_keeps_recent_entries_and_protected_file(self):
+        recent = self._seed_cache(["recent"], size=100, age=60)
+        protected = self._seed_cache(["keepme"], size=100, age=3 * 60 * 60)
+        old = self._seed_cache(["old"], size=100, age=3 * 60 * 60)
+        with patch.object(SEGMENTS, "CACHE_TTL", 0), \
+                patch.object(SEGMENTS, "CACHE_MAX_BYTES", 150), \
+                patch.object(SEGMENTS, "CACHE_MIN_AGE", 60 * 60):
+            result = SEGMENTS.prune_cache(protect=str(protected["keepme"]))
+        self.assertEqual(result["removed"], 1)
+        self.assertTrue(recent["recent"].exists(), "未满最小年龄的条目不应被淘汰")
+        self.assertTrue(protected["keepme"].exists(), "protect 指定的文件必须保留")
+        self.assertFalse(old["old"].exists())
+
+    def test_prune_cache_ignores_missing_directory_and_other_files(self):
+        self.assertEqual(SEGMENTS.prune_cache(), {"removed": 0, "freed": 0})
+        self.cache.mkdir(exist_ok=True)
+        (self.cache / "note.txt").write_bytes(b"x" * 100)
+        (self.cache / "partial.json.tmp").write_bytes(b"x" * 100)
+        with patch.object(SEGMENTS, "CACHE_TTL", 0), \
+                patch.object(SEGMENTS, "CACHE_MAX_BYTES", 1), \
+                patch.object(SEGMENTS, "CACHE_MIN_AGE", 0):
+            result = SEGMENTS.prune_cache()
+        self.assertEqual(result["removed"], 0)
+        self.assertTrue((self.cache / "note.txt").exists())
+        self.assertTrue((self.cache / "partial.json.tmp").exists())
+
+    def test_clear_cache_removes_every_json_and_reports_freed_bytes(self):
+        self._seed_cache(["a", "b"], size=50)
+        (self.cache / "note.txt").write_bytes(b"x" * 10)
+        result = SEGMENTS.clear_cache()
+        self.assertEqual(result["removed"], 2)
+        self.assertEqual(result["freed"], 100)
+        self.assertEqual(list(self.cache.glob("*.json")), [])
+        self.assertTrue((self.cache / "note.txt").exists())
+
+    def test_write_cache_prunes_after_writing_and_keeps_new_entry(self):
+        self._seed_cache(["stale"], size=100, age=40 * 24 * 60 * 60)
+        with patch.object(SEGMENTS, "CACHE_TTL", 30 * 24 * 60 * 60), \
+                patch.object(SEGMENTS, "CACHE_MAX_BYTES", 0):
+            SEGMENTS._write_cache("fresh", {"v": 1})
+        self.assertFalse((self.cache / "stale.json").exists())
+        self.assertTrue((self.cache / "fresh.json").exists())
+
+    def test_prune_cache_failure_does_not_break_analysis(self):
+        with patch.object(SEGMENTS.media, "_av_metadata", return_value={"duration": 32.0, "width": 96}), \
+                patch.object(SEGMENTS, "prune_cache", side_effect=OSError("boom")):
+            job_id = SEGMENTS.start_analyze(self.body(params={"segment_seconds": 15}))
+            job = self.wait_job(job_id)
+        self.assertEqual(job["status"], "done", job)
+        self.assertEqual(len(job["result"]["segments"]), 3)
+
+    def test_cache_key_includes_engine_and_params(self):
+        stat = self.source.stat()
+        fast = SEGMENTS._cache_key(str(self.source), stat, "shot",
+                                   {"engine": "fast", "threshold": 0.22})
+        transnet = SEGMENTS._cache_key(str(self.source), stat, "shot",
+                                       {"engine": "transnet", "threshold": 0.22})
+        omnishotcut = SEGMENTS._cache_key(str(self.source), stat, "shot",
+                                          {"engine": "omnishotcut", "threshold": 0.22})
+        threshold = SEGMENTS._cache_key(str(self.source), stat, "shot",
+                                        {"engine": "fast", "threshold": 0.5})
+        self.assertEqual(len({fast, transnet, omnishotcut, threshold}), 4,
+                         "换引擎或换阈值必须得到不同的缓存键")
+
     def test_shot_engine_dispatch_and_cache_isolation(self):
         stat = self.source.stat()
         for engine in ("fast", "transnet", "omnishotcut"):
@@ -1512,6 +1614,20 @@ class SegmentRouteTests(unittest.IsolatedAsyncioTestCase):
                                           headers={"Content-Type": "application/json"})
         self.assertEqual(response.status, 400)
         self.assertIn("JSON", (await response.json())["error"])
+
+    async def test_cache_clear_route_reports_removed_and_freed(self):
+        with patch.object(ROUTES.segments, "clear_cache", return_value={"removed": 3, "freed": 2048}):
+            response = await self.client.post("/ps/video/segments/cache/clear")
+            self.assertEqual(response.status, 200)
+            self.assertEqual(await response.json(), {"ok": True, "removed": 3, "freed": 2048})
+
+    async def test_cache_clear_route_reports_failure_as_500(self):
+        with patch.object(ROUTES.segments, "clear_cache", side_effect=OSError("denied")):
+            response = await self.client.post("/ps/video/segments/cache/clear")
+            self.assertEqual(response.status, 500)
+            body = await response.json()
+            self.assertFalse(body["ok"])
+            self.assertIn("清空分析缓存失败", body["error"])
 
 
 if __name__ == "__main__":
