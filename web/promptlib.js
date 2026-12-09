@@ -256,8 +256,11 @@ const CSS = `
 .kd-pbox-btn.kd-accent.kd-on:hover{opacity:.88;color:#fff;}
 .kd-pbox-ta{flex:1;min-height:110px;resize:none;background:var(--content-bg,#16161c);border:1px solid var(--interface-stroke,#3a3a44);
   border-radius:10px;color:var(--fg-color,#ddd);padding:9px 11px;font:inherit;font-size:13px;line-height:1.55;outline:none;
-  width:100%;box-sizing:border-box;scrollbar-width:none;-ms-overflow-style:none;}
-.kd-pbox-ta::-webkit-scrollbar{display:none;}
+  width:100%;box-sizing:border-box;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;
+  scrollbar-width:thin;scrollbar-color:var(--interface-stroke,#4a4a55) transparent;}
+.kd-pbox-ta::-webkit-scrollbar{width:8px;height:8px;}
+.kd-pbox-ta::-webkit-scrollbar-thumb{background:var(--interface-stroke,#4a4a55);border-radius:999px;border:2px solid transparent;background-clip:padding-box;}
+.kd-pbox-ta::-webkit-scrollbar-track{background:transparent;}
 .kd-pbox-ta:focus{border-color:var(--p-primary-color,#4a7dff);}
 .kd-pbox-chips{display:flex;flex-wrap:wrap;gap:5px;max-height:96px;overflow-y:auto;
   scrollbar-width:none;-ms-overflow-style:none;}
@@ -2294,7 +2297,29 @@ function insertRefToken(ta, sync, styleId, n, triggerAt) {
 }
 
 // ───────── KedouPromptBox 节点面板 ─────────
+// ComfyUI 画布的 wheel 监听注册在捕获阶段，textarea 自己的 bubble 监听挡不住它。
+// 在窗口捕获阶段先接管提示词输入框的滚轮：手动滚动 textarea，并阻止事件继续到画布。
+let pboxWheelLocked = false;
+function lockPromptTextareaWheel() {
+  if (pboxWheelLocked) return;
+  pboxWheelLocked = true;
+  window.addEventListener("wheel", (event) => {
+    const target = event.target;
+    const ta = target && target.closest ? target.closest(".kd-pbox-ta") : null;
+    if (!ta) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? Math.max(1, ta.clientHeight) : 1;
+    if (event.shiftKey) ta.scrollLeft += event.deltaY * unit;
+    else {
+      ta.scrollTop += event.deltaY * unit;
+      ta.scrollLeft += event.deltaX * unit;
+    }
+  }, { capture: true, passive: false });
+}
+
 function buildPromptBox(node) {
+  lockPromptTextareaWheel();
   // 幂等保护：重复构建会多出一张卡片，而 ComfyUI 的 DOM 控件只认第一次注册的那个 ——
   // 第二次建的卡片会被丢掉，但 node.__kdPbox 会指向被丢掉的那张，
   // 于是界面显示的是卡片 A、代码读写的却是卡片 B。真发生时症状是「输入框里有字，提交上去是空」。

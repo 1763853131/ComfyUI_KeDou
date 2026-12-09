@@ -209,7 +209,7 @@ def module_text(filename):
     prefix = ("const app=window.__app; const fetch=window.__testFetch;\n"
               "const t=window.__t, locale=()=>'zh', initI18n=async()=>{}, "
               "onLocaleChange=()=>()=>{}, serverError=x=>x;\n")
-    tools = ["renderPanel", "openBig", "openLibrary", "ensureCss", "readState", "writeState",
+    tools = ["build", "renderPanel", "openBig", "openLibrary", "ensureCss", "readState", "writeState",
              "attachZoom", "kdGesture", "kdZoomHide", "kdBucketSize", "kdFillSize",
              "kdSizeCache", "thumbUrl", "runBatch", "nodeOnCanvas", "lockBatchUI",
              "mediaKey", "pickMedia", "doGenerate", "hideMediaStateInput"]

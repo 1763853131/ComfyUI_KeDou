@@ -8,6 +8,7 @@ import asyncio
 import concurrent.futures
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -324,7 +325,7 @@ def register(routes):
     async def ps_thumb(request):
         """GET /ps/thumb?filename=&subfolder=&type=input|output&w=256&fit=3x4 -> image/jpeg|image/png
 
-        图片出真缩略图，视频取首帧；不是媒体 / 解不开 / 越界，一律 404。面板 setThumb 收到 404 会在日志里
+        图片出真缩略图，视频取首帧或 t 指定时间之后的第一帧；不是媒体 / 解不开 / 越界，一律 404。面板 setThumb 收到 404 会在日志里
         留一行「缩略图失败（HTTP 404 …）」，不会拿原图兜底（一屏 80 张 8MB 原图会把面板堵死）。
         格式按源图有没有透明通道定（见 media.THUMB_EXTS 那段注释：UXP 解不了 webp）；
         fit=<宽x高> 让整图缩进这个比例并补边，位图比例严格等于面板格子（见 media.THUMB_PAD_RGB）。
@@ -344,6 +345,12 @@ def register(routes):
         # contain 显示完整）；不传则沿用「补边成精确比例」，PS 面板要的就是那个（UXP 会把
         # max-width/max-height 各自钳位，不给方图就会被拽变形）。
         mode = "raw" if str(qq.get("mode") or "") == "raw" else ""
+        try:
+            seek_time = float(qq.get("t") or 0)
+        except (TypeError, ValueError):
+            return compat.web.Response(status=404)
+        if not math.isfinite(seek_time) or seek_time < 0:
+            return compat.web.Response(status=404)
         src, _used = media._resolve_media_file(qq.get("filename"), qq.get("subfolder"), tab)
         if not src:
             return compat.web.Response(status=404)
@@ -362,6 +369,8 @@ def register(routes):
         key_src = "%s|%d|%d|%d|%s" % (src, st.st_mtime_ns, st.st_size, w, fit)
         if mode:
             key_src += "|" + mode
+        if seek_time > 0:
+            key_src += "|t=%.6f" % seek_time
         key = hashlib.sha1(key_src.encode("utf-8")).hexdigest()
         for ext in media.THUMB_EXTS:                        # 同一指纹只会有一种扩展名落地
             hit = os.path.join(media.THUMB_DIR, key + ext)
@@ -381,9 +390,14 @@ def register(routes):
 
         try:
             loop = asyncio.get_running_loop()
-            future = loop.run_in_executor(
-                _thumb_pool, media._make_video_thumb if is_video else media._make_thumb,
-                src, base, w, fit, mode)
+            if is_video:
+                future = loop.run_in_executor(
+                    _thumb_pool, media._make_video_thumb,
+                    src, base, w, fit, mode, seek_time)
+            else:
+                future = loop.run_in_executor(
+                    _thumb_pool, media._make_thumb,
+                    src, base, w, fit, mode)
             # 名额跟 Future 的真实结束绑定；连续取消也不能在 worker 仍解码时提前释放。
             future.add_done_callback(release_once)
             dst = await asyncio.shield(future)

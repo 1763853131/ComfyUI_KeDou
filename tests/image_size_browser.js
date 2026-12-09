@@ -88,6 +88,36 @@
     T.writeState(node, st);
     T.renderPanel(node);
   };
+  const marqueeRect = (container, rect) => {
+    container.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true,
+      clientX: rect.left + 1, clientY: rect.top + 1 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true,
+      clientX: rect.right - 1, clientY: rect.bottom - 1 }));
+    document.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true,
+      clientX: rect.right - 1, clientY: rect.bottom - 1 }));
+  };
+  const makeBuiltNode = (images, picked) => {
+    const node = makeNode(images, { select: true, picked });
+    node.comfyClass = "KedouImageLoader";
+    node.addDOMWidget = function (name, _type, el, options) {
+      const wrapper = document.createElement("div");
+      wrapper.style.width = this.size[0] + "px";
+      wrapper.style.height = this.size[1] + "px";
+      wrapper.appendChild(el); host.appendChild(wrapper); this.domWrapper = wrapper;
+      this.widgets.push({ name, type: "div", value: "", serialize: false, options });
+    };
+    node.setSize = function (size) {
+      this.size = size;
+      if (this.domWrapper) {
+        this.domWrapper.style.width = size[0] + "px";
+        this.domWrapper.style.height = size[1] + "px";
+      }
+    };
+    app.graph._nodes = app.graph._nodes || [];
+    app.graph._nodes.push(node);
+    app.graph.getNodeById = (id) => app.graph._nodes.find((item) => item.id === id) || null;
+    return node;
+  };
 
   try {
     // 删除类用例会真删 fixture：每轮开跑前先重建，换主题 / 反向跑同一进程也干净
@@ -220,6 +250,19 @@
     test("选择模式格子不挂 openBig 的 onclick", cells()[1].onclick, null);
     leave(cells()[1]);
 
+    // ---------------------------------------------------------------- 框选切换
+    const builtNode = makeBuiltNode(["wide.png", "rot.jpg", "gen.png"], ["wide.png", "rot.jpg"]);
+    T.build(builtNode);
+    await sleep(80);
+    const builtCells = () => Array.from(builtNode._kdUI.body.querySelectorAll(".kd-cell"));
+    test("真实图片加载器构建选择面板", builtCells().length, 3);
+    marqueeRect(builtNode._kdUI.body, builtCells()[0].getBoundingClientRect());
+    test("图片加载器在已选图片上框选会取消该项", T.readState(builtNode).picked, ["rot.jpg"]);
+    marqueeRect(builtNode._kdUI.body, builtCells()[2].getBoundingClientRect());
+    test("图片加载器框选未选图片会追加选择", T.readState(builtNode).picked, ["rot.jpg", "gen.png"]);
+    builtNode.onRemoved();
+    app.graph._nodes = app.graph._nodes.filter((item) => item !== builtNode);
+
     // ---------------------------------------------------------------- 旧后端 / 读不到
     setState(node, { select: false, picked: [] });
     await sleep(40);
@@ -257,6 +300,12 @@
       const lc = await waitNum();
       test("媒体库悬浮同样显示尺寸", dim(lc), "1600 × 900");
       leave(libCell);
+      const libBody = lib.querySelector(".kd-libbody");
+      const libOk = lib.querySelector(".kd-libfoot .kd-p");
+      marqueeRect(libBody, libCell.getBoundingClientRect());
+      test("图片媒体库框选未选图片会加入选择", [libOk.disabled, libOk.textContent], [false, "加入 1 个"]);
+      marqueeRect(libBody, libCell.getBoundingClientRect());
+      test("图片媒体库在已选图片上再次框选会取消选择", [libOk.disabled, libOk.textContent], [true, "加入"]);
     }
     if (lib) lib.remove();
 
@@ -626,6 +675,19 @@
     P.buildPromptBox(pnode);
     await sleep(0);
     drainPromptReplies();
+    pnode.__kdPbox.ta.value = "word ".repeat(1000);
+    await sleep(20);
+    let leakedCanvasWheels = 0;
+    const canvasWheelProbe = (event) => { leakedCanvasWheels += 1; event.preventDefault(); };
+    window.addEventListener("wheel", canvasWheelProbe, { capture: true, passive: true });
+    const promptTa = pnode.__kdPbox.ta;
+    const promptScrollBefore = promptTa.scrollTop;
+    const promptWheel = new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true });
+    promptTa.dispatchEvent(promptWheel);
+    test("提示词输入框滚轮只滚动文本不传到画布", [promptTa.scrollHeight > promptTa.clientHeight,
+      promptTa.scrollTop > promptScrollBefore, leakedCanvasWheels, promptWheel.defaultPrevented],
+      [true, true, 0, true]);
+    window.removeEventListener("wheel", canvasWheelProbe, true);
     const newUsage = { name: "usage", value: "文生视频", options: {} };
     pnode.widgets = [{ name: "prompt_state", value: "loaded prompt", options: {} }, newUsage];
     pnode.onConfigure();

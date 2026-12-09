@@ -261,12 +261,13 @@ function viewUrl(name, sub) {
 // 根本没有 resize），5120x8192 的图照样回 8.7MB，且全图解码同步跑在 async 处理函数里，
 // 一屏几十格能把事件循环堵死；参数末尾的 ";0.0" 也不会被当成质量（后端只认最后一段
 // 且要求纯数字），实际按 quality=90 出图。以前那套 "jpeg;50;0.0" 的写法两头都落空。
-function thumbUrl(name, sub, w, tab, mode) {
+function thumbUrl(name, sub, w, tab, mode, time) {
   // mode="raw"：要原比例、不补边的图 —— 格子靠 CSS object-fit 决定裁切/完整。
   // 后端默认出的是「补边成正方形」的版本（PS 面板要，UXP 会把 max-* 各自钳位拽变形），
   // 那张图喂给 ComfyUI 会让 cover 失效、所有图看起来都变成全图显示。
   const p = { filename: name, subfolder: sub || "", type: tab || "input", w: String(w || 256) };
   if (mode) p.mode = mode;
+  if (Number(time) > 0) p.t = String(Number(time));
   return "/ps/thumb?" + new URLSearchParams(p).toString();
 }
 
@@ -1048,7 +1049,8 @@ function openLibrary(onPick) {
         const it = curItems[i];
         if (!it) continue;
         const kk = mediaKey(it);
-        if (!picked.has(kk)) picked.set(kk, { ...it });
+        if (picked.has(kk)) picked.delete(kk);
+        else picked.set(kk, { ...it });
       }
       anchorIdx = -1;
       updateOutlines();
@@ -2262,7 +2264,10 @@ function build(node) {
       st.picked = st.picked || [];
       for (const i of idxs) {
         const fn = (st.images[i] || {}).filename;
-        if (fn && st.picked.indexOf(fn) < 0) st.picked.push(fn);
+        if (!fn) continue;
+        const at = st.picked.indexOf(fn);
+        if (at >= 0) st.picked.splice(at, 1);
+        else st.picked.push(fn);
       }
       writeState(node, st);
       afterPick(node);
