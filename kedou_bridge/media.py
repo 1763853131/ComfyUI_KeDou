@@ -9,6 +9,7 @@ import re
 import tempfile
 import threading
 import time
+from fractions import Fraction
 
 from . import av_state, paths
 
@@ -235,6 +236,12 @@ TRIM_CACHE_TTL = 7 * 24 * 60 * 60
 TRIM_CACHE_MAX_BYTES = 16 * 1024 ** 3
 TRIM_CACHE_MIN_AGE = 60 * 60
 TRIM_CANCEL_CHECK_PACKETS = 256
+# 逐帧精度路径按帧检查取消，比 stream copy 更频繁。
+TRIM_PRECISE_CANCEL_CHECK_FRAMES = 64
+# 重编码的默认目标码率系数：按源视频码率估算，避免默认 CRF 把高码率源压糊。
+TRIM_PRECISE_CRF = 18
+# 输出流时间基分母：足够细才能保留窗口内偏移，不被取整到整帧。
+TRIM_PRECISE_TIME_BASE = 15360
 _trim_locks = tuple(threading.Lock() for _ in range(16))
 _trim_cleanup_lock = threading.Lock()
 
@@ -250,13 +257,16 @@ def media_time_origin(container, video_stream, av):
     return 0.0
 
 
-def _trim_cache_key(path, trim_start, trim_end, stat):
-    """源绝对路径 + mtime_ns + size + 起止秒数 -> 稳定缓存文件名摘要。"""
+def _trim_cache_key(path, trim_start, trim_end, stat, precise=False):
+    """源绝对路径 + mtime_ns + size + 起止秒数 -> 稳定缓存文件名摘要。
+
+    逐帧精度路径与 stream copy 的产物不可互换，键里必须带上模式。
+    """
     source = os.path.normcase(os.path.abspath(os.fspath(path)))
     digest = hashlib.sha256()
     end = "null" if trim_end is None else format(trim_end, ".17g")
     for value in ("trim-v3", source, str(stat.st_mtime_ns), str(stat.st_size),
-                  format(trim_start, ".17g"), end):
+                  format(trim_start, ".17g"), end, "precise" if precise else "copy"):
         raw = value.encode("utf-8")
         digest.update(len(raw).to_bytes(8, "big"))
         digest.update(raw)
@@ -343,14 +353,139 @@ def _probe_trim_window(source, path):
         return None
 
 
-def trimmed_video(path, trim_start=0, trim_end=None, should_cancel=None) -> dict:
+def _as_fraction(time_base):
+    """把 PyAV 的 time_base 统一成 Fraction。
+
+    PyAV 的 time_base 可能是 Fraction、AVRational，也可能是 int（av.time_base 是 1000000），
+    直接 float() 会得到「每单位秒数」而不是「每 tick 多少秒」，换算方向会反。AVRational
+    优先用 numerator/denominator，它不依赖该类是否被当前解释器完整加载。
+    """
+    if time_base is None:
+        return None
+    if isinstance(time_base, Fraction):
+        return time_base
+    numerator = getattr(time_base, "numerator", None)
+    denominator = getattr(time_base, "denominator", None)
+    if isinstance(numerator, int) and isinstance(denominator, int) and denominator:
+        return Fraction(numerator, denominator)
+    if isinstance(time_base, int):
+        return Fraction(1, time_base) if time_base else None
+    try:
+        return Fraction(time_base)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _encode_precise(source, tmp, trim_start, trim_end, should_cancel):
+    """解码窗口内每一帧并重新编码，边界与请求值逐帧一致。
+
+    音视频分别解码（解码后的 frame 没有 stream 属性，无法在一次 decode 里区分），
+    各自按自己的时间基逐帧判断是否落在 [trim_start, trim_end)，并按输出流时间基
+    从 0 重建时间戳。慢于 stream copy，但边界精确到帧。
+    返回 (视频帧数, 音频帧数)；被取消时返回 None。
+    """
+    import av
+
+    written_video = 0
+    written_audio = 0
+    with av.open(source, mode="r") as container:
+        video_stream = next((s for s in container.streams if s.type == "video"), None)
+        if video_stream is None:
+            raise ValueError("文件没有视频流，无法裁剪")
+        audio_stream = next((s for s in container.streams if s.type == "audio"), None)
+        origin = media_time_origin(container, video_stream, av)
+        source_start = origin + trim_start
+        source_end = origin + trim_end if trim_end is not None else None
+        time_base = _as_fraction(getattr(video_stream, "time_base", None))
+        if not time_base:
+            raise ValueError("视频流缺少时间基，无法定位裁剪起点")
+        if source_start > 0:
+            container.seek(math.floor(source_start / float(time_base) + 1e-9),
+                           stream=video_stream, backward=True, any_frame=False)
+
+        with av.open(tmp, mode="w") as output:
+            rate = getattr(video_stream, "average_rate", None) or getattr(video_stream, "guessed_rate", None)
+            out_video = output.add_stream("libx264", rate=rate or 24)
+            out_video.width = int(video_stream.codec_context.width)
+            out_video.height = int(video_stream.codec_context.height)
+            out_video.pix_fmt = "yuv420p"
+            out_video.codec_context.options = {"crf": str(TRIM_PRECISE_CRF)}
+            # 输出时间基默认等于帧率（1/6、1/24…），低帧率下会把窗口内偏移取整到整帧，
+            # 逐帧精度就白做了。固定成细粒度，偏移才能原样保留。
+            out_video.codec_context.time_base = Fraction(1, TRIM_PRECISE_TIME_BASE)
+            # 编码器打开后才有真实时间基；输出 pts 必须按它换算，且要同时设置
+            # frame.time_base，否则编码器会按源时间基解释 pts 全部落回 0。
+            out_video.codec_context.open()
+            out_video_tb = _as_fraction(out_video.codec_context.time_base)
+            if not out_video_tb:
+                raise ValueError("输出视频流缺少时间基，无法重建时间戳")
+
+            frames_seen = 0
+            for frame in container.decode(video_stream):
+                frames_seen += 1
+                if (should_cancel is not None
+                        and frames_seen % TRIM_PRECISE_CANCEL_CHECK_FRAMES == 0
+                        and should_cancel()):
+                    return None
+                pts = getattr(frame, "pts", None)
+                if pts is None:
+                    continue
+                frame_time = float(pts * _as_fraction(time_base))
+                if frame_time < source_start:
+                    continue
+                if source_end is not None and frame_time >= source_end:
+                    break
+                # 时间戳按输出时间基从 0 重建，导出文件自身从 0 开始。
+                frame.time_base = out_video_tb
+                frame.pts = int(round((frame_time - source_start) / float(out_video_tb)))
+                for packet in out_video.encode(frame):
+                    output.mux(packet)
+                written_video += 1
+            for packet in out_video.encode():
+                output.mux(packet)
+
+            if audio_stream is not None:
+                audio_tb = _as_fraction(getattr(audio_stream, "time_base", None))
+                if not audio_tb:
+                    raise ValueError("音频流缺少时间基，无法逐帧裁剪")
+                out_audio = output.add_stream("aac", rate=int(audio_stream.codec_context.sample_rate))
+                out_audio.codec_context.layout = "stereo"
+                out_audio.codec_context.open()
+                out_audio_tb = _as_fraction(out_audio.codec_context.time_base)
+                if not out_audio_tb:
+                    raise ValueError("输出音频流缺少时间基，无法重建时间戳")
+                for frame in container.decode(audio_stream):
+                    pts = getattr(frame, "pts", None)
+                    if pts is None:
+                        continue
+                    frame_time = float(pts * audio_tb)
+                    if frame_time < source_start:
+                        continue
+                    if source_end is not None and frame_time >= source_end:
+                        break
+                    frame.time_base = out_audio_tb
+                    frame.pts = int(round((frame_time - source_start) / float(out_audio_tb)))
+                    for packet in out_audio.encode(frame):
+                        output.mux(packet)
+                    written_audio += 1
+                for packet in out_audio.encode():
+                    output.mux(packet)
+    if not written_video:
+        raise ValueError("裁剪窗口内没有可编码的视频帧")
+    return written_video, written_audio
+
+
+def trimmed_video(path, trim_start=0, trim_end=None, should_cancel=None, precise=False) -> dict:
     """返回 {ok,path,copied,cache_key?,actual_start,actual_end,requested_start,requested_end}；无裁剪时原样返回源路径。
 
-    有裁剪时仅复制视频/音频流到 user/default/kedou_trim，不重编码；seek 使用向前关键帧，
-    保留预卷及终点前的 packet，并按 DTS 保留少量解码后卷，所以边界为关键帧近似。同目录临时文件写完并关闭后才
-    原子 replace；进程内并发由锁串行化。无法裁剪时返回中文错误，不发布缓存文件。
-    actual_* 是导出文件真实覆盖的源时间窗口（相对源起点秒数），与请求值可能差出一个关键帧间隔。
-    should_cancel 返回真时立即停止复制并回 {ok:False,cancelled:True}，不发布缓存文件。
+    默认（precise=False）仅复制视频/音频流到 user/default/kedou_trim，不重编码；seek 使用向前
+    关键帧，保留预卷及终点前的 packet，并按 DTS 保留少量解码后卷，所以边界为关键帧近似。
+    precise=True 时解码窗口内每一帧并重新编码，边界与请求值逐帧一致，但更慢。
+    同目录临时文件写完并关闭后才原子 replace；进程内并发由锁串行化。无法裁剪时返回中文错误，
+    不发布缓存文件。
+    actual_* 是导出文件真实覆盖的源时间窗口（相对源起点秒数）；stream copy 下与请求值可能差出
+    一个关键帧间隔，逐帧精度下等于请求值。
+    should_cancel 返回真时立即停止并回 {ok:False,cancelled:True}，不发布缓存文件。
     """
     try:
         trim_start, trim_end = av_state._trim_seconds(trim_start, trim_end)
@@ -364,17 +499,21 @@ def trimmed_video(path, trim_start=0, trim_end=None, should_cancel=None) -> dict
     try:
         source = os.path.abspath(os.fspath(path))
         stat = os.stat(source)
-        cache_key = _trim_cache_key(source, trim_start, trim_end, stat)
+        cache_key = _trim_cache_key(source, trim_start, trim_end, stat, precise)
         ext = os.path.splitext(source)[1]
         cache_ext = ext or ".video"
         cache_path = os.path.join(TRIM_DIR, "kedou-%s%s" % (cache_key, cache_ext))
         with _trim_locks[int(cache_key[:2], 16) % len(_trim_locks)]:
             if os.path.isfile(cache_path):
                 _prune_trim_cache(cache_path)
-                window = _probe_trim_window(source, cache_path)
-                if window is None:
-                    print("[KeDou] 裁剪缓存边界回读失败，回退为请求值：%s" % cache_path)
-                actual_start, actual_end = window if window else (trim_start, trim_end)
+                if precise:
+                    # 逐帧精度的边界就是请求值，没有回读必要。
+                    actual_start, actual_end = trim_start, trim_end
+                else:
+                    window = _probe_trim_window(source, cache_path)
+                    if window is None:
+                        print("[KeDou] 裁剪缓存边界回读失败，回退为请求值：%s" % cache_path)
+                    actual_start, actual_end = window if window else (trim_start, trim_end)
                 return {"ok": True, "path": cache_path, "copied": False,
                         "cache_key": cache_key, "actual_start": actual_start,
                         "actual_end": actual_end, "requested_start": trim_start,
@@ -382,6 +521,17 @@ def trimmed_video(path, trim_start=0, trim_end=None, should_cancel=None) -> dict
             os.makedirs(TRIM_DIR, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=TRIM_DIR, prefix=".kedou-trim-", suffix=cache_ext)
             os.close(fd)
+            if precise:
+                encoded = _encode_precise(source, tmp, trim_start, trim_end, should_cancel)
+                if encoded is None:
+                    return {"ok": False, "cancelled": True, "error": "已取消"}
+                os.replace(tmp, cache_path)
+                tmp = None
+                _prune_trim_cache(cache_path)
+                return {"ok": True, "path": cache_path, "copied": True, "precise": True,
+                        "cache_key": cache_key, "actual_start": trim_start,
+                        "actual_end": trim_end, "requested_start": trim_start,
+                        "requested_end": trim_end}
             import av
 
             copied_packets = 0
@@ -475,7 +625,8 @@ def trimmed_video(path, trim_start=0, trim_end=None, should_cancel=None) -> dict
                     "actual_end": max(0.0, last_video - origin),
                     "requested_start": trim_start, "requested_end": trim_end}
     except Exception as exc:                           # noqa: BLE001
-        return {"ok": False, "error": "无法裁剪视频（不重编码，边界按关键帧近似）：%s" % exc}
+        return {"ok": False, "error": ("无法裁剪视频（逐帧精度重编码）：%s" if precise
+                                       else "无法裁剪视频（不重编码，边界按关键帧近似）：%s") % exc}
     finally:
         if tmp is not None:
             try:

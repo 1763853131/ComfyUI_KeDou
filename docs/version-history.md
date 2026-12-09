@@ -199,6 +199,9 @@
 - 分析缓存加清理：新增 `prune_cache(protect)` / `clear_cache()` 与 `POST /ps/video/segments/cache/clear`；`_write_cache` 写完即按 `CACHE_TTL`（30 天）+ `CACHE_MAX_BYTES`（2GB）+ `CACHE_MIN_AGE`（1 小时）清理，均可用环境变量覆盖。只动 `.json`，`.tmp` 与其他文件不碰；`protect` 保护刚写入的 key，清理失败只打日志不影响本次结果。缓存键已含 mode/params 与 shot 引擎 detector，换引擎不会命中旧结果。
 - 权重下载改可配置：新增 `KEDOU_TRANSNET_WEIGHTS_URL` / `KEDOU_OMNISHOTCUT_WEIGHTS_URL` 覆盖下载地址（上游改地址或走镜像时不必改代码），`KEDOU_TRANSNET_WEIGHTS_PATH` / `KEDOU_OMNISHOTCUT_WEIGHTS_PATH` 指向已下载的权重文件并跳过下载；本地路径排在 ComfyUI 模型目录之前，但仍要过大小与 SHA-256 校验，校验不过不会误用。下载失败改为 `_offline_weight_hint()` 生成的离线提示（写明放置目录、环境变量名与底层原因），不再只抛底层异常。纯空白环境变量视为未设置。
 - 删除 `vendor/omnishotcut/engine.py` 的死常量 `CHECKPOINT_URL`（全仓库无引用），下载地址只在 `segments.py` 维护一份，消除「URL + SHA 硬编码两处」的隐患；`engine.load_model` 的 `weights_only=False` 保留（checkpoint 用 argparse Namespace 存构建参数，`weights_only=True` 会拒绝反序列化），并在 docstring 写明大小与 SHA-256 校验必须先于 `torch.load`，非官方文件不会进入 unpickler。
+- 视频裁剪新增逐帧精度路径：`trimmed_video(..., precise=True)` 解码窗口内每一帧并重新编码（libx264 CRF 18 + AAC），`actual_start`/`actual_end` 等于请求值；默认仍走 stream copy（速度优先，边界按关键帧近似）。缓存键带 `precise`/`copy` 标记，两种产物互不命中。实测 30fps 请求 2.0–4.0s：stream copy 导出 65 帧、终点误差 +0.2s；逐帧精度导出 60 帧、误差 0。
+  - 两个 PyAV 坑：`av.time_base` 是 int 1000000 而非 Fraction，直接 `float()` 会让换算方向反掉，统一用 `_as_fraction()`（优先 `numerator/denominator`）；输出流时间基默认等于帧率（1/6、1/24…），低帧率下会把窗口内偏移取整到整帧，固定成 `Fraction(1, 15360)` 才能原样保留。编码器必须先 `codec_context.open()` 才有真实时间基，且改 pts 时要同时设 `frame.time_base`，否则 pts 全部落回 0。
+  - 取消检查点为每 `TRIM_PRECISE_CANCEL_CHECK_FRAMES`（64）帧一次，取消时不发布缓存文件。
 - 修复空节点开启视频自带音频时 `video_audio_*` 端口被连接校验拒绝的问题。
 - 音频悬浮预览与裁切：播放/暂停、波形拖选起止、边缘调整、选区整体平移；选择模式下关闭预览避免挡点选。
 - 端口连接校验改为只认当前实际存在的语义端口，第 3 个及后续按连线长出的口不再受素材数量限制；新增空/有素材 × 视频/帧 × 音轨 × 批次 × 选择的 32 组合矩阵回归。

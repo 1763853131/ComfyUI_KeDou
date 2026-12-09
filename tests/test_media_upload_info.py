@@ -675,6 +675,97 @@ class MediaUploadInfoTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("关键帧近似", result["error"])
         self.assertEqual(list(self.trims.iterdir()), [])
 
+    def test_trimmed_video_precise_reaches_requested_bounds(self):
+        try:
+            import av
+        except ImportError:
+            self.skipTest("av unavailable")
+        source = self.make_video()
+        media = self.routes.media
+        result = media.trimmed_video(str(source), trim_start=0.2, trim_end=0.5, precise=True)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["copied"])
+        self.assertTrue(result["precise"])
+        self.assertEqual(result["actual_start"], 0.2)
+        self.assertEqual(result["actual_end"], 0.5)
+        with av.open(result["path"], mode="r") as container:
+            stream = container.streams.video[0]
+            timestamps = [float(frame.pts * stream.time_base)
+                          for frame in container.decode(stream) if frame.pts is not None]
+        self.assertTrue(timestamps)
+        # 导出文件自身从 0 开始，且所有帧都落在请求窗口内（6fps 夹具的帧在 0/0.167/0.333/0.5s，
+        # 窗口 [0.2, 0.5) 内只有 0.333s 那一帧，相对窗口起点偏移 0.133s）。
+        self.assertAlmostEqual(timestamps[0], 0.133, places=2)
+        self.assertLess(max(timestamps), 0.3 + 1e-6)
+        self.assertGreaterEqual(len(timestamps), 1)
+
+    def test_trimmed_video_precise_and_copy_caches_are_separate(self):
+        try:
+            import av
+        except ImportError:
+            self.skipTest("av unavailable")
+        source = self.make_video()
+        media = self.routes.media
+        copy_result = media.trimmed_video(str(source), trim_start=0.2, trim_end=0.5)
+        precise_result = media.trimmed_video(str(source), trim_start=0.2, trim_end=0.5, precise=True)
+        self.assertTrue(copy_result["ok"], copy_result)
+        self.assertTrue(precise_result["ok"], precise_result)
+        self.assertNotEqual(copy_result["cache_key"], precise_result["cache_key"])
+        self.assertNotEqual(copy_result["path"], precise_result["path"])
+
+    def test_trimmed_video_precise_cache_hit_skips_encoding(self):
+        try:
+            import av
+        except ImportError:
+            self.skipTest("av unavailable")
+        source = self.make_video()
+        media = self.routes.media
+        first = media.trimmed_video(str(source), trim_start=0.2, trim_end=0.5, precise=True)
+        self.assertTrue(first["ok"], first)
+        unavailable = ModuleType("av")
+        unavailable.open = lambda *_args, **_kw: (_ for _ in ()).throw(
+            AssertionError("cache miss"))
+        with patch.dict(sys.modules, {"av": unavailable}):
+            cached = media.trimmed_video(str(source), trim_start=0.2, trim_end=0.5, precise=True)
+        self.assertTrue(cached["ok"], cached)
+        self.assertFalse(cached["copied"])
+        self.assertEqual(cached["path"], first["path"])
+        self.assertEqual(cached["actual_start"], 0.2)
+        self.assertEqual(cached["actual_end"], 0.5)
+
+    def test_trimmed_video_precise_stops_on_should_cancel(self):
+        try:
+            import av
+        except ImportError:
+            self.skipTest("av unavailable")
+        source = self.make_av_video()
+        media = self.routes.media
+        # 逐帧路径每 TRIM_PRECISE_CANCEL_CHECK_FRAMES 帧查一次；夹具帧数远小于该间隔，
+        # 所以用计数强制在第一次检查点命中。
+        calls = {"n": 0}
+
+        def should_cancel():
+            calls["n"] += 1
+            return True
+
+        with patch.object(media, "TRIM_PRECISE_CANCEL_CHECK_FRAMES", 1):
+            result = media.trimmed_video(str(source), trim_start=0.2, trim_end=2.5,
+                                         precise=True, should_cancel=should_cancel)
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["cancelled"])
+        self.assertGreaterEqual(calls["n"], 1)
+        self.assertEqual(list(self.trims.glob(".kedou-trim-*")), [])
+
+    def test_trim_cache_key_separates_precise_from_copy(self):
+        source = self.input / "clip.mp4"
+        source.write_bytes(b"fixture")
+        stat = os.stat(source)
+        media = self.routes.media
+        copy_key = media._trim_cache_key(str(source), 0.2, 0.5, stat, False)
+        precise_key = media._trim_cache_key(str(source), 0.2, 0.5, stat, True)
+        self.assertNotEqual(copy_key, precise_key)
+        self.assertEqual(copy_key, media._trim_cache_key(str(source), 0.2, 0.5, stat))
+
     def test_trimmed_video_real_pyav_stream_copy_and_cache(self):
         try:
             import av
