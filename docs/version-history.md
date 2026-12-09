@@ -197,6 +197,8 @@
 - 导出片段回传真实时间边界：`trimmed_video` 用 `_probe_trim_window` 读导出文件视频包首末 pts，回传 `actual_start`/`actual_end` 并保留 `requested_start`/`requested_end`（实测起点最多早 1.5s、终点最多晚 0.3s）。seek 策略不变，避免破坏 B 帧可解码性。
 - 导出可中途取消：demux 循环每 `TRIM_CANCEL_CHECK_PACKETS`（256）个包查一次 `should_cancel`，命中即停且不发布缓存文件。任务池 worker 数改可配（`KEDOU_SEGMENTS_WORKERS`，默认 2，夹在 1–8），模型推理仍由 `_inference_slot` 全局限并发 1。
 - 分析缓存加清理：新增 `prune_cache(protect)` / `clear_cache()` 与 `POST /ps/video/segments/cache/clear`；`_write_cache` 写完即按 `CACHE_TTL`（30 天）+ `CACHE_MAX_BYTES`（2GB）+ `CACHE_MIN_AGE`（1 小时）清理，均可用环境变量覆盖。只动 `.json`，`.tmp` 与其他文件不碰；`protect` 保护刚写入的 key，清理失败只打日志不影响本次结果。缓存键已含 mode/params 与 shot 引擎 detector，换引擎不会命中旧结果。
+- 权重下载改可配置：新增 `KEDOU_TRANSNET_WEIGHTS_URL` / `KEDOU_OMNISHOTCUT_WEIGHTS_URL` 覆盖下载地址（上游改地址或走镜像时不必改代码），`KEDOU_TRANSNET_WEIGHTS_PATH` / `KEDOU_OMNISHOTCUT_WEIGHTS_PATH` 指向已下载的权重文件并跳过下载；本地路径排在 ComfyUI 模型目录之前，但仍要过大小与 SHA-256 校验，校验不过不会误用。下载失败改为 `_offline_weight_hint()` 生成的离线提示（写明放置目录、环境变量名与底层原因），不再只抛底层异常。纯空白环境变量视为未设置。
+- 删除 `vendor/omnishotcut/engine.py` 的死常量 `CHECKPOINT_URL`（全仓库无引用），下载地址只在 `segments.py` 维护一份，消除「URL + SHA 硬编码两处」的隐患；`engine.load_model` 的 `weights_only=False` 保留（checkpoint 用 argparse Namespace 存构建参数，`weights_only=True` 会拒绝反序列化），并在 docstring 写明大小与 SHA-256 校验必须先于 `torch.load`，非官方文件不会进入 unpickler。
 - 修复空节点开启视频自带音频时 `video_audio_*` 端口被连接校验拒绝的问题。
 - 音频悬浮预览与裁切：播放/暂停、波形拖选起止、边缘调整、选区整体平移；选择模式下关闭预览避免挡点选。
 - 端口连接校验改为只认当前实际存在的语义端口，第 3 个及后续按连线长出的口不再受素材数量限制；新增空/有素材 × 视频/帧 × 音轨 × 批次 × 选择的 32 组合矩阵回归。

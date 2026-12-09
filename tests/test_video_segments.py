@@ -822,6 +822,57 @@ class TransNetWeightTests(unittest.TestCase):
         stack.enter_context(patch.object(
             SEGMENTS, "_TRANSNET_WEIGHT_SIZE", len(weight) if size is None else size))
 
+    def test_env_weight_path_wins_over_model_folders_and_skips_download(self):
+        weight = b"user supplied transnet weight"
+        local = self.root / "user" / "custom.pth"
+        local.parent.mkdir(parents=True)
+        local.write_bytes(weight)
+        folder = self.root / "models" / "transnetv2"
+        folder.mkdir(parents=True)
+        (folder / SEGMENTS._TRANSNET_WEIGHT_NAME).write_bytes(b"folder weight")
+        with patch.object(SEGMENTS, "TRANSNET_WEIGHTS_PATH", str(local)), \
+                patch.object(SEGMENTS, "_transnet_model_folders", return_value=[str(folder)]), \
+                patch.object(SEGMENTS, "_TRANSNET_WEIGHT_SIZE", len(weight)), \
+                patch.object(SEGMENTS, "_TRANSNET_WEIGHT_SHA256",
+                             hashlib.sha256(weight).hexdigest()), \
+                patch.object(SEGMENTS, "_download_to_file") as downloader:
+            result = SEGMENTS._ensure_transnet_weights(self.job)
+        self.assertEqual(result, str(local))
+        downloader.assert_not_called()
+
+    def test_env_weight_path_failing_verification_is_not_used(self):
+        local = self.root / "user" / "bad.pth"
+        local.parent.mkdir(parents=True)
+        local.write_bytes(b"wrong content")
+        with patch.object(SEGMENTS, "TRANSNET_WEIGHTS_PATH", str(local)), \
+                patch.object(SEGMENTS, "_transnet_model_folders", return_value=[]), \
+                patch.object(SEGMENTS, "_TRANSNET_WEIGHT_SIZE", 999), \
+                patch.object(SEGMENTS, "_TRANSNET_WEIGHT_SHA256", "0" * 64), \
+                patch.object(SEGMENTS, "_download_to_file", side_effect=OSError("offline")):
+            with self.assertRaisesRegex(ValueError, "当前可能无法访问外网"):
+                SEGMENTS._ensure_transnet_weights(self.job)
+
+    def test_env_url_override_is_used_for_download(self):
+        self.assertEqual(SEGMENTS.TRANSNET_WEIGHTS_URL,
+                         "https://files.pythonhosted.org/packages/85/be/"
+                         "bb14f9015d357c9dff395a065bd658d1f7a199eb1f8d3abb9f4792416f11/"
+                         "transnetv2_pytorch-1.0.5-py3-none-any.whl")
+        weight = b"weight fixture"
+        wheel = weight_wheel(weight)
+        seen = []
+
+        def download(url, path, _job):
+            seen.append(url)
+            Path(path).write_bytes(wheel)
+
+        with ExitStack() as stack:
+            self.patch_hashes(stack, wheel, weight)
+            stack.enter_context(patch.object(SEGMENTS, "TRANSNET_WEIGHTS_URL",
+                                             "https://mirror.example/transnet.whl"))
+            stack.enter_context(patch.object(SEGMENTS, "_download_to_file", side_effect=download))
+            SEGMENTS._ensure_transnet_weights(self.job)
+        self.assertEqual(seen, ["https://mirror.example/transnet.whl"])
+
     def test_comfy_model_folder_registration_and_lookup_priority(self):
         model_root = self.root / "comfy" / "models"
         default_folder = model_root / "transnetv2"
@@ -915,8 +966,12 @@ class TransNetWeightTests(unittest.TestCase):
 
     def test_download_failure_and_cancellation_are_chinese_and_clean(self):
         with patch.object(SEGMENTS, "_download_to_file", side_effect=OSError("network down")):
-            with self.assertRaisesRegex(ValueError, "下载AI模型权重失败：network down"):
+            with self.assertRaisesRegex(ValueError, "当前可能无法访问外网") as raised:
                 SEGMENTS._ensure_transnet_weights(self.job)
+        message = str(raised.exception)
+        self.assertIn("network down", message)
+        self.assertIn("KEDOU_TRANSNET_WEIGHTS_PATH", message)
+        self.assertIn(SEGMENTS._TRANSNET_WEIGHT_NAME, message)
         self.assertEqual(list(self.destination.parent.glob(".transnet-*")), [])
 
         def cancelled_download(_url, path, job):
@@ -1163,6 +1218,56 @@ class OmniShotCutWeightTests(unittest.TestCase):
         stack.enter_context(patch.object(SEGMENTS, "OMNISHOTCUT_WEIGHT_SHA256",
                                          digest or hashlib.sha256(weight).hexdigest()))
 
+    def test_env_weight_path_wins_over_model_folders_and_skips_download(self):
+        weight = b"user supplied omnishotcut weight"
+        local = self.root / "user" / "custom.pth"
+        local.parent.mkdir(parents=True)
+        local.write_bytes(weight)
+        folder = self.root / "models" / "omnishotcut"
+        folder.mkdir(parents=True)
+        (folder / SEGMENTS.OMNISHOTCUT_WEIGHT_NAME).write_bytes(b"folder weight")
+        with patch.object(SEGMENTS, "OMNISHOTCUT_WEIGHTS_PATH", str(local)), \
+                patch.object(SEGMENTS, "_omnishotcut_model_folders", return_value=[str(folder)]), \
+                patch.object(SEGMENTS, "OMNISHOTCUT_WEIGHT_SIZE", len(weight)), \
+                patch.object(SEGMENTS, "OMNISHOTCUT_WEIGHT_SHA256",
+                             hashlib.sha256(weight).hexdigest()), \
+                patch.object(SEGMENTS, "_download_omnishotcut_to_file") as downloader:
+            result = SEGMENTS._ensure_omnishotcut_weights(self.job)
+        self.assertEqual(result, str(local))
+        downloader.assert_not_called()
+
+    def test_env_weight_path_failing_verification_is_not_used(self):
+        local = self.root / "user" / "bad.pth"
+        local.parent.mkdir(parents=True)
+        local.write_bytes(b"wrong content")
+        with patch.object(SEGMENTS, "OMNISHOTCUT_WEIGHTS_PATH", str(local)), \
+                patch.object(SEGMENTS, "_omnishotcut_model_folders", return_value=[]), \
+                patch.object(SEGMENTS, "OMNISHOTCUT_WEIGHT_SIZE", 999), \
+                patch.object(SEGMENTS, "OMNISHOTCUT_WEIGHT_SHA256", "0" * 64), \
+                patch.object(SEGMENTS, "_download_omnishotcut_to_file", side_effect=OSError("offline")):
+            with self.assertRaisesRegex(ValueError, "当前可能无法访问外网"):
+                SEGMENTS._ensure_omnishotcut_weights(self.job)
+
+    def test_env_url_override_is_used_for_download(self):
+        self.assertEqual(SEGMENTS.OMNISHOTCUT_WEIGHTS_URL,
+                         "https://huggingface.co/uva-cv-lab/OmniShotCut_v1.5/resolve/main/"
+                         "OmniShotCut_ckpt.pth")
+        weight = b"omnishotcut fixture"
+        seen = []
+
+        def download(url, path, _job):
+            seen.append(url)
+            Path(path).write_bytes(weight)
+
+        with ExitStack() as stack:
+            self.patch_weight(stack, weight)
+            stack.enter_context(patch.object(SEGMENTS, "OMNISHOTCUT_WEIGHTS_URL",
+                                             "https://mirror.example/omni.pth"))
+            stack.enter_context(patch.object(SEGMENTS, "_download_omnishotcut_to_file",
+                                             side_effect=download))
+            SEGMENTS._ensure_omnishotcut_weights(self.job)
+        self.assertEqual(seen, ["https://mirror.example/omni.pth"])
+
     def test_registered_model_folder_priority_and_unknown_files_are_ignored(self):
         default = self.root / "comfy" / "models" / "omnishotcut"
         extra = self.root / "extra" / "omnishotcut"
@@ -1257,8 +1362,12 @@ class OmniShotCutWeightTests(unittest.TestCase):
             self.assertFalse(self.destination.exists())
             self.assertEqual(list(self.destination.parent.glob(".omnishotcut-*")), [])
         with patch.object(SEGMENTS, "_download_omnishotcut_to_file", side_effect=OSError("network down")):
-            with self.assertRaisesRegex(ValueError, "下载OmniShotCut模型失败：network down"):
+            with self.assertRaisesRegex(ValueError, "当前可能无法访问外网") as raised:
                 SEGMENTS._ensure_omnishotcut_weights(self.job)
+        message = str(raised.exception)
+        self.assertIn("network down", message)
+        self.assertIn("KEDOU_OMNISHOTCUT_WEIGHTS_PATH", message)
+        self.assertIn(SEGMENTS.OMNISHOTCUT_WEIGHT_NAME, message)
         self.assertEqual(list(self.destination.parent.glob(".omnishotcut-*")), [])
 
         def cancelled(_url, path, job):
@@ -1539,6 +1648,14 @@ class OmniShotCutVendorTests(unittest.TestCase):
         expected = (torch.zeros(1, 100, 3, 2, 3) - torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1))
         expected /= torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)
         self.assertTrue(torch.allclose(model.batch, expected))
+
+    def test_engine_does_not_duplicate_the_download_url(self):
+        engine, _labels, _torch = self.load_engine()
+        self.assertFalse(hasattr(engine, "CHECKPOINT_URL"),
+                         "下载地址应只在 segments.py 维护，engine.py 不再重复硬编码")
+        self.assertEqual(engine.CHECKPOINT_SIZE, 211261519)
+        self.assertEqual(engine.CHECKPOINT_SHA256,
+                         "5bafe33d8d0dde16c6e24fc63dfc580da9d5731804d6e51e1fc8de21d4600999")
 
     def test_load_model_verifies_hash_before_weights_only_false(self):
         engine, _labels, torch_module = self.load_engine()

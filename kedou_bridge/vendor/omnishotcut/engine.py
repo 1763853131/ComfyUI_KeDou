@@ -16,7 +16,8 @@ import torch
 from .architecture.model import build_model
 from .labels import GENERAL_INTRA_ID, NEW_START_INTER_ID, intra_int2string, inter_int2string
 
-CHECKPOINT_URL = "https://huggingface.co/uva-cv-lab/OmniShotCut_v1.5/resolve/main/OmniShotCut_ckpt.pth"
+# 下载地址由 kedou_bridge.segments 统一管理（可用 KEDOU_OMNISHOTCUT_WEIGHTS_URL 覆盖），
+# 这里只保留加载前的最后一道大小与 SHA-256 校验，不再重复硬编码 URL。
 CHECKPOINT_FILENAME = "OmniShotCut_ckpt.pth"
 CHECKPOINT_SIZE = 211261519
 CHECKPOINT_SHA256 = "5bafe33d8d0dde16c6e24fc63dfc580da9d5731804d6e51e1fc8de21d4600999"
@@ -35,8 +36,11 @@ def file_sha256(path):
 def load_model(checkpoint_path, device="auto"):
     """Load an official v1.5 checkpoint after size and SHA-256 verification.
 
-    The checkpoint contains an argparse Namespace, hence weights_only=False is
-    required. Verification always happens before torch.load is called.
+    The checkpoint stores its build arguments as an argparse Namespace, which
+    weights_only=True refuses to unpickle, so weights_only=False is required.
+    That makes torch.load able to execute arbitrary code, hence the size and
+    SHA-256 checks above are mandatory and always run before torch.load: a file
+    that is not the exact official checkpoint never reaches the unpickler.
     """
     path = os.path.abspath(os.fspath(checkpoint_path))
     if not os.path.isfile(path):

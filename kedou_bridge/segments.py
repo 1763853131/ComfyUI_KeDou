@@ -53,27 +53,39 @@ SHOT_FRAME_SIZE = (96, 54)
 SHOT_WINDOW = 16
 _EPSILON = 1e-9
 
-TRANSNET_WEIGHTS_URL = (
+def _weight_setting(name, default=""):
+    """读权重相关的环境变量；空串或纯空白视为未设置。"""
+    value = os.environ.get(name, "")
+    if not isinstance(value, str):
+        return default
+    value = value.strip()
+    return value or default
+
+
+TRANSNET_WEIGHTS_URL = _weight_setting(
+    "KEDOU_TRANSNET_WEIGHTS_URL",
     "https://files.pythonhosted.org/packages/85/be/"
     "bb14f9015d357c9dff395a065bd658d1f7a199eb1f8d3abb9f4792416f11/"
-    "transnetv2_pytorch-1.0.5-py3-none-any.whl"
-)
+    "transnetv2_pytorch-1.0.5-py3-none-any.whl")
 _TRANSNET_WHEEL_SIZE = 32720474
 _TRANSNET_WHEEL_SHA256 = "9f8e72085526aaa95383d219b6750b1fa45b865fd10d840cafa12ef78ab3bf27"
 _TRANSNET_WEIGHT_NAME = "transnetv2-pytorch-weights.pth"
 _TRANSNET_WEIGHT_MEMBER = "transnetv2_pytorch/" + _TRANSNET_WEIGHT_NAME
 _TRANSNET_WEIGHT_SIZE = 30506391
 _TRANSNET_WEIGHT_SHA256 = "a313d0b3bebfa9a71914b375bfdf918a30b5c3b1e6be51972d35dd8078b442de"
+# 用户已自行放好权重时用这个跳过下载；指向的文件仍要过大小与 SHA-256 校验。
+TRANSNET_WEIGHTS_PATH = _weight_setting("KEDOU_TRANSNET_WEIGHTS_PATH")
 _TRANSNET_MODEL_LOCK = threading.Lock()
 _TRANSNET_FOLDER_LOCK = threading.Lock()
 _TRANSNET_REGISTERED_FOLDERS = set()
 
-OMNISHOTCUT_WEIGHTS_URL = (
-    "https://huggingface.co/uva-cv-lab/OmniShotCut_v1.5/resolve/main/OmniShotCut_ckpt.pth"
-)
+OMNISHOTCUT_WEIGHTS_URL = _weight_setting(
+    "KEDOU_OMNISHOTCUT_WEIGHTS_URL",
+    "https://huggingface.co/uva-cv-lab/OmniShotCut_v1.5/resolve/main/OmniShotCut_ckpt.pth")
 OMNISHOTCUT_WEIGHT_NAME = "OmniShotCut_ckpt.pth"
 OMNISHOTCUT_WEIGHT_SIZE = 211261519
 OMNISHOTCUT_WEIGHT_SHA256 = "5bafe33d8d0dde16c6e24fc63dfc580da9d5731804d6e51e1fc8de21d4600999"
+OMNISHOTCUT_WEIGHTS_PATH = _weight_setting("KEDOU_OMNISHOTCUT_WEIGHTS_PATH")
 OMNISHOTCUT_DETECTOR = "omnishotcut-v1.5"
 _OMNISHOTCUT_MODEL_LOCK = threading.Lock()
 _OMNISHOTCUT_FOLDER_LOCK = threading.Lock()
@@ -848,8 +860,13 @@ def _omnishotcut_model_folders():
 
 
 def _omnishotcut_weight_candidates(destination):
-    return [os.path.join(folder, OMNISHOTCUT_WEIGHT_NAME)
-            for folder in _omnishotcut_model_folders()] + [destination]
+    out = []
+    if OMNISHOTCUT_WEIGHTS_PATH:
+        out.append(OMNISHOTCUT_WEIGHTS_PATH)
+    out.extend(os.path.join(folder, OMNISHOTCUT_WEIGHT_NAME)
+               for folder in _omnishotcut_model_folders())
+    out.append(destination)
+    return out
 
 
 def _valid_omnishotcut_weights(path):
@@ -879,6 +896,15 @@ def _download_omnishotcut_to_file(url, path, job):
         os.fsync(handle.fileno())
     if written != OMNISHOTCUT_WEIGHT_SIZE:
         raise ValueError("OmniShotCut模型权重校验失败：官方文件大小不符合预期")
+
+
+def _offline_weight_hint(label, env_name, filename, folders, destination):
+    """下载失败时告诉用户离线该怎么放文件，而不是只抛一个底层异常。"""
+    places = " 或 ".join(os.path.join(folder, filename) for folder in folders) or destination
+    return ("%s模型权重下载失败，当前可能无法访问外网或上游地址已变更。"
+            "可手动下载后放到 %s，或用环境变量 %s 指向已下载的文件"
+            "（文件仍需通过大小与 SHA-256 校验）。"
+            % (label, places, env_name))
 
 
 def _ensure_omnishotcut_weights(job):
@@ -914,7 +940,11 @@ def _ensure_omnishotcut_weights(job):
         except ValueError:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise ValueError("下载OmniShotCut模型失败：%s" % (str(exc) or type(exc).__name__)) from exc
+            raise ValueError("%s（原因：%s）" % (
+                _offline_weight_hint("OmniShotCut", "KEDOU_OMNISHOTCUT_WEIGHTS_PATH",
+                                     OMNISHOTCUT_WEIGHT_NAME, _omnishotcut_model_folders(),
+                                     destination),
+                str(exc) or type(exc).__name__)) from exc
         finally:
             if temporary:
                 try:
@@ -925,7 +955,12 @@ def _ensure_omnishotcut_weights(job):
 
 def _transnet_weight_candidates(destination):
     folders = _transnet_model_folders()
-    return [os.path.join(folder, _TRANSNET_WEIGHT_NAME) for folder in folders] + [destination]
+    out = []
+    if TRANSNET_WEIGHTS_PATH:
+        out.append(TRANSNET_WEIGHTS_PATH)
+    out.extend(os.path.join(folder, _TRANSNET_WEIGHT_NAME) for folder in folders)
+    out.append(destination)
+    return out
 
 
 def _valid_transnet_weights(path):
@@ -1016,7 +1051,11 @@ def _ensure_transnet_weights(job):
         except ValueError:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise ValueError("下载AI模型权重失败：%s" % (str(exc) or type(exc).__name__)) from exc
+            raise ValueError("%s（原因：%s）" % (
+                _offline_weight_hint("AI", "KEDOU_TRANSNET_WEIGHTS_PATH",
+                                     _TRANSNET_WEIGHT_NAME, _transnet_model_folders(),
+                                     destination),
+                str(exc) or type(exc).__name__)) from exc
         finally:
             for temporary in (wheel_tmp, weight_tmp):
                 if temporary:
