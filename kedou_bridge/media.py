@@ -1404,6 +1404,165 @@ WAVEFORM_DIR = os.path.join(os.path.dirname(paths.WORKFLOW_DIR), "kedou_waveform
 WAVEFORM_WIDTH = 1024
 WAVEFORM_KEEP_DAYS = 30
 
+# ---------------------------------------------------------------- 音频规范化
+# 不同素材采样率与音量各不相同，混进同一条成片会忽大忽小。归一化到统一采样率与目标
+# 响度后再合成。目标响度取 -16 LUFS 近似值（网络视频常用 -14 到 -16）。
+AUDIO_TARGET_RATE = 48000
+AUDIO_TARGET_LUFS = -16.0
+AUDIO_MAX_GAIN_DB = 24.0
+AUDIO_SUPPORTED_RATES = (8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000)
+AUDIO_LIMIT_SECONDS = 3600
+
+
+def _audio_frame_float(frame):
+    """把一帧音频解码成 -1~1 的 float32，形状 [channels, samples]；不支持的格式返回 None。
+
+    AudioFrame 没有 reformat（那是 VideoFrame 的），格式转换只能走 AudioResampler。
+    to_ndarray() 给的是编码器原生量纲（s16 的峰值是上万），必须先转 fltp 再读。
+    """
+    import av
+    import numpy as np
+
+    fmt = getattr(getattr(frame, "format", None), "name", "") or ""
+    layout = getattr(getattr(frame, "layout", None), "name", "") or "mono"
+    target = frame
+    if fmt != "fltp":
+        try:
+            resampler = av.AudioResampler(format="fltp", layout=layout, rate=int(frame.sample_rate))
+            frames = resampler.resample(frame)
+            frames += resampler.resample(None)
+        except Exception:                               # noqa: BLE001
+            return None
+        if not frames:
+            return None
+        target = frames[0]
+    try:
+        arr = np.asarray(target.to_ndarray(), dtype=np.float32)
+    except Exception:                                   # noqa: BLE001
+        return None
+    if arr.size == 0:
+        return None
+    if arr.ndim == 1:
+        arr = arr.reshape(1, -1)
+    return arr
+
+
+def _audio_rms_db(samples):
+    """整体 RMS 的 dBFS；全静音返回 -inf。"""
+    import numpy as np
+
+    if len(samples) == 0:
+        return float("-inf")
+    rms = float(np.sqrt(np.mean(np.square(np.asarray(samples, dtype=np.float32)))))
+    if rms <= 0:
+        return float("-inf")
+    return 20.0 * math.log10(rms)
+
+
+def normalize_audio(path, target_rate=AUDIO_TARGET_RATE, target_lufs=AUDIO_TARGET_LUFS,
+                    cancel=None, timeout=None) -> dict:
+    """把音频重采样到 target_rate 并把整体响度对齐到 target_lufs。
+
+    返回 {ok, path, sample_rate, source_rate, gain_db, peak, duration}，path 是写出
+    的规范化文件（临时文件，调用方负责清理或转存）。增益有上限 AUDIO_MAX_GAIN_DB，
+    纯静音不做放大（否则会把底噪顶成噪声）。target_rate 必须在
+    AUDIO_SUPPORTED_RATES 内，编码器只保证这些采样率可用。
+    """
+    import av
+    import numpy as np
+
+    try:
+        target_rate = int(target_rate)
+        target_lufs = float(target_lufs)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "目标采样率与响度必须是数字"}
+    if target_rate not in AUDIO_SUPPORTED_RATES:
+        return {"ok": False, "error": "不支持的目标采样率：%d" % target_rate}
+    if not math.isfinite(target_lufs):
+        return {"ok": False, "error": "目标响度必须是有限数字"}
+
+    deadline = time.monotonic() + float(timeout) if timeout is not None else None
+    tmp = None
+    try:
+        chunks = []
+        source_rate = 0
+        channels = 0
+        with av.open(path, mode="r") as container:
+            stream = next((s for s in container.streams if s.type == "audio"), None)
+            if stream is None:
+                raise ValueError("没有音频流")
+            source_rate = int(stream.codec_context.sample_rate)
+            channels = int(stream.channels)
+            if channels not in (1, 2):
+                raise ValueError("只支持单声道或双声道音频")
+            for frame in container.decode(stream):
+                if cancel is not None and cancel.is_set():
+                    raise RuntimeError("音频规范化已取消")
+                if deadline is not None and time.monotonic() > deadline:
+                    raise TimeoutError("音频规范化超时")
+                # to_ndarray() 给的是编码器原生格式（s16 就是 int16 原始值，峰值上万），
+                # 必须按 sample_format 归一化到 -1~1，否则增益会算成放大几百倍。
+                arr = _audio_frame_float(frame)
+                if arr is None:
+                    continue
+                if arr.ndim == 1:
+                    arr = arr.reshape(1, -1)
+                elif arr.shape[0] != channels and arr.shape[1] == channels:
+                    arr = arr.T
+                chunks.append(np.ascontiguousarray(arr))
+        if not chunks or source_rate <= 0:
+            raise ValueError("音频没有可解码的采样")
+        data = np.concatenate(chunks, axis=1)
+        duration = data.shape[1] / float(source_rate)
+        if duration > AUDIO_LIMIT_SECONDS:
+            raise ValueError("音频超过 %d 秒上限" % AUDIO_LIMIT_SECONDS)
+
+        # 先算增益再重采样：增益是整体标量，重采样不改变它。
+        mono = np.max(np.abs(data), axis=0) if channels > 1 else np.abs(data[0])
+        current_db = _audio_rms_db(mono)
+        if not math.isfinite(current_db):
+            gain_db = 0.0
+        else:
+            gain_db = target_lufs - current_db
+            gain_db = max(-AUDIO_MAX_GAIN_DB, min(AUDIO_MAX_GAIN_DB, gain_db))
+        gain = float(10.0 ** (gain_db / 20.0))
+        scaled = data * gain
+        # 削波保护：峰值超过满刻度就按比例压回去，不做硬削。
+        peak = float(np.max(np.abs(scaled))) if scaled.size else 0.0
+        if peak > 1.0:
+            scaled = scaled / peak
+            gain_db -= 20.0 * math.log10(peak)
+
+        fd, tmp = tempfile.mkstemp(prefix=".kedou-audio-", suffix=".wav")
+        os.close(fd)
+        layout = "mono" if channels == 1 else "stereo"
+        with av.open(tmp, mode="w") as output:
+            out_stream = output.add_stream("pcm_s16le", rate=target_rate)
+            out_stream.codec_context.layout = layout
+            resampler = av.AudioResampler(format="s16", layout=layout, rate=target_rate)
+            frame = av.AudioFrame.from_ndarray(
+                np.ascontiguousarray(scaled.reshape(channels, -1)), format="fltp", layout=layout)
+            frame.sample_rate = source_rate
+            # resample() 返回 frame 列表（可能拆成多帧），逐帧喂给编码器；flush 传 None 同理。
+            for resampled in resampler.resample(frame):
+                for packet in out_stream.encode(resampled):
+                    output.mux(packet)
+            for resampled in resampler.resample(None):
+                for packet in out_stream.encode(resampled):
+                    output.mux(packet)
+        return {"ok": True, "path": tmp, "sample_rate": target_rate,
+                "source_rate": source_rate, "gain_db": gain_db,
+                "peak": float(np.max(np.abs(scaled))) if scaled.size else 0.0,
+                "duration": duration}
+    except Exception as exc:                            # noqa: BLE001
+        if tmp:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        return {"ok": False, "error": "音频规范化失败：%s" % exc}
+
+
 # ---------------------------------------------------------------- 静音检测
 # 分析窗口固定 20ms：足够短能定位语句间隙，足够长不会被单个采样抖动误判。
 SILENCE_WINDOW_SECONDS = 0.02

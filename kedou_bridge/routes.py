@@ -591,6 +591,43 @@ def register(routes):
             return compat.web.Response(status=404)
         return compat.web.FileResponse(dst, headers=_THUMB_CACHE_HEADER)
 
+    @routes.post("/ps/audio/normalize")
+    async def ps_audio_normalize(request):
+        """POST /ps/audio/normalize {name, subfolder, tab, target_rate?, target_lufs?}
+        -> {ok, path, sample_rate, source_rate, gain_db, peak, duration}
+
+        重采样并对齐响度。找不到文件 / 不是音视频 = 404；参数非法 = 400。
+        返回的 path 是临时文件，调用方用完需自行删除。
+        """
+        body = await _json_object(request)
+        if body is None:
+            return compat.web.json_response({"ok": False, "error": "请求 JSON 无效或不是对象"}, status=400)
+        src, _used = media._resolve_media_file(body.get("name"), body.get("subfolder"),
+                                               body.get("tab") or "input")
+        if not src:
+            return compat.web.json_response({"ok": False, "error": "文件不存在，或不在输入/输出目录内"},
+                                            status=404)
+        ext = os.path.splitext(src)[1].lower()
+        if ext not in media.MEDIA_EXTS["audio"] + media.MEDIA_EXTS["video"]:
+            return compat.web.json_response({"ok": False, "error": "不是支持的音频或视频文件"},
+                                            status=404)
+        target_rate = body.get("target_rate", media.AUDIO_TARGET_RATE)
+        target_lufs = body.get("target_lufs", media.AUDIO_TARGET_LUFS)
+        cancel = threading.Event()
+        try:
+            result = await asyncio.get_running_loop().run_in_executor(
+                _thumb_pool, media.normalize_audio, src, target_rate, target_lufs,
+                cancel, _WAVEFORM_TIMEOUT)
+        except asyncio.CancelledError:
+            cancel.set()
+            raise
+        except Exception as exc:                       # noqa: BLE001
+            return compat.web.json_response({"ok": False, "error": "音频规范化失败：%s" % exc},
+                                            status=500)
+        if not result.get("ok"):
+            return compat.web.json_response(result, status=400)
+        return compat.web.json_response(result, headers={"Cache-Control": "no-cache"})
+
     @routes.get("/ps/audio/silence")
     async def ps_audio_silence(request):
         """GET /ps/audio/silence?filename=&subfolder=&type=input|output

@@ -212,6 +212,10 @@
   - ⚠️ **PyAV seek 大坑（修了两个函数）**：`container.seek(int(t*1000000), stream=stream, ...)` 传 `stream=` 时 PyAV 按**该流的时间基**解释第一个参数，而传进去的是微秒 —— 相当于要求跳到 1000000 ticks（30fps 约 65 秒），**实测任何时间都落到片尾同一帧**。必须用容器级 `container.seek(int(t*1000000), backward=True)`（不带 `stream=`）。
   - `_make_video_thumb` 有同一个 bug，意味着 `7c4887a` 加的「封面按 `trim_start` 取该段第一帧」**实际是失效的**，同一源视频不同分段的封面一直相同 —— 本次一并修掉，并加了 `test_video_thumb_seek_returns_frame_at_requested_time`（8 秒 30fps、每帧亮度不同）守护；已验证回退修复后该测试会失败（四个时间点均值全为 39.0）。
   - 实测镜头1 [0-4s] 前 2.5s 模糊 / 后 1.5s 清晰 → 选中 2.651s；镜头2 [4-8s] 前 2.5s 过曝 / 后 1.5s 正常 → 选中 6.651s，均正确避开坏帧。
+- 新增音频规范化：`media.normalize_audio(path, target_rate, target_lufs)` + `POST /ps/audio/normalize`。重采样到统一采样率并把整体 RMS 对齐到目标响度（默认 `AUDIO_TARGET_RATE`=48000 / `AUDIO_TARGET_LUFS`=-16 dBFS）。增益上限 `AUDIO_MAX_GAIN_DB`（24），**纯静音不做放大**（否则把底噪顶成噪声），峰值超满刻度时按比例压回而不硬削。目标采样率必须在 `AUDIO_SUPPORTED_RATES` 内（编码器只保证这些可用），时长上限 `AUDIO_LIMIT_SECONDS`（3600）。
+  - ⚠️ **两个 PyAV 音频坑**：`AudioFrame` **没有 `reformat`**（那是 `VideoFrame` 的方法），格式转换只能走 `AudioResampler`；`to_ndarray()` 给的是编码器原生量纲（s16 峰值上万，不是 -1~1），必须先转 `fltp` 再读，否则增益会算成放大几百倍。统一走 `_audio_frame_float()`。
+  - `AudioResampler.resample()` 返回 **frame 列表**（不是单个 frame），flush 传 `None` 同样返回列表，必须逐帧喂给编码器。
+  - 实测：44.1kHz / RMS -29.03 dBFS 源 → 48kHz / **RMS -16.00 dBFS，误差 0.00 dB**，88200 采样 → 96000 采样，增益 +13.03 dB、峰值 0.224 未削波；纯静音 `gain_db=0`；不支持的采样率与无音轨视频均回明确中文错误且不留临时文件。
 - 修复空节点开启视频自带音频时 `video_audio_*` 端口被连接校验拒绝的问题。
 - 音频悬浮预览与裁切：播放/暂停、波形拖选起止、边缘调整、选区整体平移；选择模式下关闭预览避免挡点选。
 - 端口连接校验改为只认当前实际存在的语义端口，第 3 个及后续按连线长出的口不再受素材数量限制；新增空/有素材 × 视频/帧 × 音轨 × 批次 × 选择的 32 组合矩阵回归。

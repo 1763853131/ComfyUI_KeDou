@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+import tempfile
 import threading
 import time
 from types import ModuleType, SimpleNamespace
@@ -714,6 +715,119 @@ class MediaUploadInfoTests(unittest.IsolatedAsyncioTestCase):
             self.skipTest("cannot encode shot fixture: %s" % exc)
         return path
 
+    def make_quiet_audio(self, rate=44100, amplitude=0.05):
+        """幅度很小的单声道正弦：规范化后应被放大到目标响度。"""
+        try:
+            import av
+            import numpy as np
+        except ImportError:
+            self.skipTest("av/numpy unavailable")
+        path = self.input / ("quiet-%d.wav" % rate)
+        with av.open(str(path), "w") as container:
+            stream = container.add_stream("pcm_s16le", rate=rate)
+            stream.codec_context.layout = "mono"
+            data = (np.sin(np.arange(rate * 2) * 0.05) * amplitude).astype(np.float32).reshape(1, -1)
+            frame = av.AudioFrame.from_ndarray(data, format="fltp", layout="mono")
+            frame.sample_rate = rate
+            for packet in stream.encode(frame):
+                container.mux(packet)
+            for packet in stream.encode():
+                container.mux(packet)
+        return path
+
+    def _normalized_read(self, path):
+        import numpy as np
+        media = self.routes.media
+        import av
+        with av.open(str(path), mode="r") as container:
+            stream = next(s for s in container.streams if s.type == "audio")
+            rate = int(stream.codec_context.sample_rate)
+            chunks = [media._audio_frame_float(frame) for frame in container.decode(stream)]
+        data = np.concatenate([c for c in chunks if c is not None], axis=1)
+        return rate, data
+
+    def test_normalize_audio_resamples_and_hits_target_loudness(self):
+        media = self.routes.media
+        import numpy as np
+        source = self.make_quiet_audio(rate=44100, amplitude=0.05)
+        result = media.normalize_audio(str(source), target_rate=48000, target_lufs=-16.0)
+        self.addCleanup(lambda: os.path.exists(result["path"]) and os.remove(result["path"]))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["source_rate"], 44100)
+        self.assertEqual(result["sample_rate"], 48000)
+        self.assertAlmostEqual(result["duration"], 2.0, places=2)
+        rate, data = self._normalized_read(result["path"])
+        self.assertEqual(rate, 48000)
+        # 2 秒 44.1kHz 是 88200 采样，重采样到 48kHz 应为 96000（允许重采样器边界差一帧）。
+        self.assertGreater(abs(data.shape[1] - 96000), -2048)
+        self.assertLess(abs(data.shape[1] - 96000), 2048)
+        level = media._audio_rms_db(data[0])
+        self.assertAlmostEqual(level, -16.0, places=1)
+        self.assertLessEqual(float(np.abs(data).max()), 1.0)
+
+    def test_normalize_audio_changes_sample_rate_only_when_asked(self):
+        media = self.routes.media
+        source = self.make_quiet_audio(rate=22050, amplitude=0.05)
+        result = media.normalize_audio(str(source), target_rate=16000, target_lufs=-16.0)
+        self.addCleanup(lambda: os.path.exists(result["path"]) and os.remove(result["path"]))
+        self.assertTrue(result["ok"], result)
+        rate, _data = self._normalized_read(result["path"])
+        self.assertEqual(rate, 16000)
+
+    def test_normalize_audio_does_not_amplify_silence(self):
+        media = self.routes.media
+        try:
+            import av
+            import numpy as np
+        except ImportError:
+            self.skipTest("av/numpy unavailable")
+        path = self.input / "silent.wav"
+        with av.open(str(path), "w") as container:
+            stream = container.add_stream("pcm_s16le", rate=44100)
+            stream.codec_context.layout = "mono"
+            frame = av.AudioFrame.from_ndarray(np.zeros((1, 44100), dtype=np.float32),
+                                               format="fltp", layout="mono")
+            frame.sample_rate = 44100
+            for packet in stream.encode(frame):
+                container.mux(packet)
+            for packet in stream.encode():
+                container.mux(packet)
+        result = media.normalize_audio(str(path), target_rate=48000, target_lufs=-16.0)
+        self.addCleanup(lambda: os.path.exists(result["path"]) and os.remove(result["path"]))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["gain_db"], 0.0)
+        _rate, data = self._normalized_read(result["path"])
+        self.assertEqual(float(np.abs(data).max()), 0.0)
+
+    def test_normalize_audio_rejects_bad_requests(self):
+        media = self.routes.media
+        source = str(self.make_quiet_audio())
+        for kwargs in ({"target_rate": 12345}, {"target_rate": "x"},
+                       {"target_lufs": float("nan")}):
+            with self.subTest(kwargs=kwargs):
+                result = media.normalize_audio(source, **kwargs)
+                self.assertFalse(result["ok"], result)
+                self.assertTrue(result["error"])
+        try:
+            import av  # noqa: F401
+        except ImportError:
+            return
+        missing_audio = media.normalize_audio(str(self.make_video()))
+        self.assertFalse(missing_audio["ok"])
+        self.assertIn("音频", missing_audio["error"])
+
+    def test_normalize_audio_leaves_no_temp_file_on_failure(self):
+        media = self.routes.media
+        try:
+            import av  # noqa: F401
+        except ImportError:
+            self.skipTest("av unavailable")
+        before = set(os.listdir(tempfile.gettempdir()))
+        result = media.normalize_audio(str(self.make_video()))
+        self.assertFalse(result["ok"])
+        after = set(os.listdir(tempfile.gettempdir()))
+        self.assertEqual({n for n in after - before if n.startswith(".kedou-audio-")}, set())
+
     def test_pick_keyframes_avoids_blurred_and_overexposed_frames(self):
         try:
             import av  # noqa: F401
@@ -862,6 +976,34 @@ class MediaUploadInfoTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post("/ps/media/crop", data="{",
                                           headers={"Content-Type": "application/json"})
         self.assertEqual(response.status, 400)
+
+    async def test_audio_normalize_route_resamples_and_reports_gain(self):
+        source = self.make_quiet_audio(rate=44100, amplitude=0.05)
+        response = await self.upload(source.read_bytes(), "quiet.wav", "audio/wav", kind="audio")
+        self.assertEqual(response.status, 200, await response.text())
+        data = await (await self.client.post("/ps/audio/normalize", json={
+            "name": "quiet.wav", "subfolder": "", "tab": "input",
+            "target_rate": 48000, "target_lufs": -16.0})).json()
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["source_rate"], 44100)
+        self.assertEqual(data["sample_rate"], 48000)
+        self.assertGreater(data["gain_db"], 0.0)
+        self.assertTrue(os.path.isfile(data["path"]))
+        os.remove(data["path"])
+
+    async def test_audio_normalize_route_rejects_bad_requests(self):
+        self.make_quiet_audio(rate=44100, amplitude=0.05)
+        missing = await self.client.post("/ps/audio/normalize", json={"name": "nope.wav"})
+        self.assertEqual(missing.status, 404)
+        not_media = await self.client.post("/ps/audio/normalize", json={"name": "photo.png"})
+        self.assertEqual(not_media.status, 404)
+        bad_rate = await self.client.post("/ps/audio/normalize", json={
+            "name": "quiet-44100.wav", "target_rate": 12345})
+        self.assertEqual(bad_rate.status, 400)
+        self.assertFalse((await bad_rate.json())["ok"])
+        invalid = await self.client.post("/ps/audio/normalize", data="{",
+                                         headers={"Content-Type": "application/json"})
+        self.assertEqual(invalid.status, 400)
 
     async def test_audio_silence_route_reports_gap(self):
         path = self.make_gapped_audio()
