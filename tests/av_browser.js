@@ -12,6 +12,17 @@
     cell.dispatchEvent(down);
     document.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
   };
+  const marqueeCells = (cells) => {
+    const rects = cells.map((cell) => cell.getBoundingClientRect());
+    const left = Math.min(...rects.map((r) => r.left)) - 1;
+    const top = Math.min(...rects.map((r) => r.top)) - 1;
+    const right = Math.max(...rects.map((r) => r.right)) + 1;
+    const bottom = Math.max(...rects.map((r) => r.bottom)) + 1;
+    const body = document.querySelector(".kd-libbody");
+    body.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true, clientX: left, clientY: top }));
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: right, clientY: bottom }));
+    document.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true, clientX: right, clientY: bottom }));
+  };
   const settleLayout = async () => { await sleep(0); await sleep(0); };
   const rounded = (value) => Math.round(value * 10) / 10;
   const measureCard = (node) => {
@@ -80,12 +91,12 @@
     removeInput(index) { this.inputs.splice(index, 1); }
     setSize(s) {
       this.sizeHistory.push(s.slice()); this.size = s;
-      if (this.domWrapper) this.domWrapper.style.height = s[1] + "px";
+      if (this.domWrapper) { this.domWrapper.style.width = s[0] + "px"; this.domWrapper.style.height = s[1] + "px"; }
     }
     setDirtyCanvas() {}
     addDOMWidget(name, _type, el, options = {}) {
       const wrapper = document.createElement("div");
-      wrapper.style.width = "100%"; wrapper.style.height = this.size[1] + "px";
+      wrapper.style.width = this.size[0] + "px"; wrapper.style.height = this.size[1] + "px";
       wrapper.appendChild(el); host.appendChild(wrapper); this.domWrapper = wrapper;
       this.widgets.push({ name, type: "div", value: "", serialize: false, options });
     }
@@ -93,6 +104,7 @@
       this.outputs.push({ name, type, links: [], draw() {}, drawCollapsed() {},
         toJSON() { return { name: this.name, type: this.type }; } });
     }
+    findOutputSlot(name) { return this.outputs.findIndex((o) => (o.__kdAVKey || o.name) === name); }
     removeOutput(i) { this.outputs.splice(i, 1); }
     disconnectOutput(i) {
       const o = this.outputs[i]; if (!o) return;
@@ -105,7 +117,9 @@
       o.links = [];
     }
     connect(index, target, targetSlot) {
-      if (typeof this.onConnectOutput === "function" && this.onConnectOutput(index, { target_node: target, target_slot: targetSlot }) === false) return false;
+      const requestedSlot = index;
+      if (typeof this.onConnectOutput === "function" && this.onConnectOutput(requestedSlot, { target_node: target, target_slot: targetSlot }) === false) return false;
+      if (typeof index === "string") index = this.outputs.findIndex((o) => (o.__kdAVKey || o.name) === index);
       const port = this.outputs[index]; if (!port || !target.inputs || !target.inputs[targetSlot]) return false;
       const id = Math.max(0, ...linkIds()) + 1;
       port.links = port.links || []; port.links.push(id);
@@ -138,7 +152,8 @@
     test("DOM widget最小高度260且初始节点高度300", [domWidget.options.getMinHeight(), node.sizeHistory[0][1]], [260, 300]);
     await settleLayout();
     const ui = node.__kdAVUI;
-    test("深色输入框使用固定浅色文字", getComputedStyle(ui.frameFields.max_frames).color, "rgb(238, 238, 238)");
+    test("帧参数与底部说明文字已移除", [!ui.card.querySelector(".kav-frames"),
+      !ui.card.querySelector(".kav-foot .kav-meta")], [true, true]);
     const emptyGeometry = measureCard(node);
     window.__avGeometry.empty = emptyGeometry;
     test("渲染两个多选列表", !!ui.sections.video.list && !!ui.sections.audio.list, true);
@@ -167,6 +182,13 @@
     }), [["none", "auto"], ["none", "auto"]]);
     test("空状态body不整体滚动", [emptyGeometry.bodyOverflowY, emptyGeometry.body[1] <= emptyGeometry.body[0] + 1],
       ["hidden", true]);
+    let emptyQueueCalls = 0;
+    window.__app.queuePrompt = async () => { emptyQueueCalls += 1; return true; };
+    await A.runAV(node);
+    test("空素材运行不提交队列也不报错", emptyQueueCalls, 0);
+    ui.batchCb.click();
+    test("空批次显示0组且运行按钮禁用", [ui.run.textContent, ui.run.disabled], ["跑 0 组", true]);
+    ui.batchCb.click();
     node.setSize([460, 420]); ui.render(); await settleLayout();
     const grownGeometry = measureCard(node);
     window.__avGeometry.grown = grownGeometry;
@@ -200,6 +222,15 @@
     test("空状态初始显示视频和音频两个端口", [portKeys(node), noHiddenPorts(node), node.__kdAVHiddenLinks instanceof Map,
       node.outputs[1].type, node.outputs[1].display_name],
       [["video_1", "audio_1"], true, true, "AUDIO", "音频1"]);
+    const emptyAudioNode = new AVNode(); emptyAudioNode.id = 822;
+    const emptyAudioSink = { id: 821, inputs: [{ name: "a", type: "AUDIO", link: null }] };
+    window.__app.graph._nodes.push(emptyAudioNode, emptyAudioSink);
+    A.build(emptyAudioNode);
+    emptyAudioNode.__kdAVUI.videoAudioCb.click(); await sleep(5);
+    test("空节点开启视频自带音频后显示对应端口", portKeys(emptyAudioNode),
+      ["video_1", "video_audio_1", "audio_1"]);
+    test("空节点视频自带音频端口可连线", connectKey(emptyAudioNode, "video_audio_1", emptyAudioSink, 0), true);
+    window.__app.graph._nodes = window.__app.graph._nodes.filter((n) => n !== emptyAudioNode && n !== emptyAudioSink);
     const emptyGrowth = new AVNode(); emptyGrowth.id = 809;
     const emptySink = { id: 808, inputs: [
       { name: "v", type: "VIDEO", link: null }, { name: "a", type: "AUDIO", link: null },
@@ -277,6 +308,9 @@
     st.audios = [audio("a1.wav")];
     A.writeState(node, st); ui.render();
     test("视频/音频分别多选", [st.videos.length, st.audios.length], [2, 1]);
+    test("加载器视频封面为正方形", [...ui.sections.video.list.querySelectorAll("img.kav-video-thumb")]
+      .every((img) => Math.abs(img.getBoundingClientRect().width - img.getBoundingClientRect().height) <= 1), true);
+    test("分段封面按本段起始时间取帧", A.previewUrl({ ...video("segment.mp4"), trim_start: 5 }).includes("t=5"), true);
     test("顶部数量跟随较多一侧素材", ui.topCount.textContent, "2");
     test("有素材时清空显示且same逻辑保持", [ui.sections.video.clear.hidden, ui.sections.audio.clear.hidden,
       ui.sections.audio.same.hidden], [false, false, false]);
@@ -353,6 +387,43 @@
       test("超长裁剪起点按实际时长校正", [corrected.trim_start, corrected.trim_end], [9.9, null]);
     }
 
+    const audioCard = ui.sections.audio.list.querySelector(".kav-item");
+    audioCard.dispatchEvent(new MouseEvent("mouseenter"));
+    const audioPop = await waitFor(() => document.querySelector(".kav-audio-pop"));
+    test("音频悬浮弹出播放与波形裁切", !!audioPop, true);
+    if (audioPop) {
+      const audio = audioPop.querySelector("audio");
+      audio.__kdDuration = 10; audio.dispatchEvent(new Event("loadedmetadata"));
+      await sleep(0);
+      const playBtn = audioPop.querySelector(".kav-audio-play");
+      audio.pause(); playBtn.click();
+      test("音频播放按钮切换状态", playBtn.dataset.state, "playing");
+      playBtn.click();
+      test("音频再次点击恢复暂停", playBtn.dataset.state, "paused");
+      const track = audioPop.querySelector(".kav-audio-track");
+      const tr = track.getBoundingClientRect(), ty = tr.top + tr.height / 2;
+      track.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 91, button: 0,
+        clientX: tr.left + tr.width * 0.2, clientY: ty, bubbles: true }));
+      track.dispatchEvent(new PointerEvent("pointermove", { pointerId: 91, button: 0,
+        clientX: tr.left + tr.width * 0.6, clientY: ty, bubbles: true }));
+      track.dispatchEvent(new PointerEvent("pointerup", { pointerId: 91, button: 0,
+        clientX: tr.left + tr.width * 0.6, clientY: ty, bubbles: true }));
+      await sleep(0);
+      test("音频波形拖动写入起止时间", [A.readState(node).audios[0].trim_start,
+        A.readState(node).audios[0].trim_end], [2, 6]);
+      const range = audioPop.querySelector(".kav-audio-range");
+      range.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 92, button: 0,
+        clientX: tr.left + tr.width * 0.5, clientY: ty, bubbles: true }));
+      track.dispatchEvent(new PointerEvent("pointermove", { pointerId: 92, button: 0,
+        clientX: tr.left + tr.width * 0.6, clientY: ty, bubbles: true }));
+      track.dispatchEvent(new PointerEvent("pointerup", { pointerId: 92, button: 0,
+        clientX: tr.left + tr.width * 0.6, clientY: ty, bubbles: true }));
+      await sleep(0);
+      test("音频选区可整体平移", [A.readState(node).audios[0].trim_start,
+        A.readState(node).audios[0].trim_end], [3, 7]);
+    }
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+
     ui.selectCb.click();
     st = A.readState(node);
     test("开启选择模式不自动全选", [st.select, st.picked_videos.length, st.picked_audios.length], [true, 0, 0]);
@@ -364,6 +435,8 @@
     const selectCell = ui.sections.video.list.querySelector(".kav-item");
     selectCell.dispatchEvent(new MouseEvent("mouseenter")); await sleep(5);
     test("选择模式不弹出视频裁剪预览", !document.querySelector(".kav-trim-pop"), true);
+    ui.sections.audio.list.querySelector(".kav-item").dispatchEvent(new MouseEvent("mouseenter")); await sleep(5);
+    test("选择模式不弹出音频预览", !document.querySelector(".kav-audio-pop"), true);
     tapCell(selectCell); await sleep(0);
     test("选择模式点击格子可继续勾选", A.readState(node).picked_videos.length, 2);
     test("选择模式徽标按点击顺序重排", [...ui.sections.video.list.querySelectorAll(".kav-item-no")]
@@ -396,6 +469,14 @@
       clientX: lastRect.right - 1, clientY: lastRect.bottom - 1 }));
     test("选择模式拖框多选", A.readState(gestureNode).picked_videos,
       ["input|g1.mp4", "input|g2.mp4"]);
+    const selectedRect = gestureCells()[0].getBoundingClientRect(), selectedRect2 = gestureCells()[1].getBoundingClientRect();
+    gestureCells()[0].dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true,
+      clientX: selectedRect.left + 1, clientY: selectedRect.top + 1 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { button: 0, bubbles: true,
+      clientX: selectedRect2.right - 1, clientY: selectedRect2.bottom - 1 }));
+    document.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true,
+      clientX: selectedRect2.right - 1, clientY: selectedRect2.bottom - 1 }));
+    test("选择模式在已选素材上再次框选会取消选择", A.readState(gestureNode).picked_videos, []);
     window.__app.graph._nodes = window.__app.graph._nodes.filter((n) => n !== gestureNode);
 
     const sortNode = new AVNode(); sortNode.id = 818;
@@ -428,6 +509,18 @@
     test("连线前保留视频1和音频1", portKeys(node), ["video_1", "audio_1"]);
     const firstPort = node.outputs[0];
     test("可向可见视频端口连线", connectKey(node, "video_1", sink, 0), true);
+    test("按输出名连接兼容右键刷新", node.onConnectOutput("video_1"), true);
+    const lateNameNode = new AVNode(); lateNameNode.id = 834;
+    const lateNameSink = { id: 833, inputs: [{ name: "a", type: "AUDIO", link: null }] };
+    window.__app.graph._nodes.push(lateNameNode, lateNameSink);
+    A.build(lateNameNode);
+    const lateNameState = A.readState(lateNameNode);
+    lateNameState.videos = [video("late-v1.mp4"), video("late-v2.mp4")];
+    lateNameState.video_audio = true;
+    A.writeState(lateNameNode, lateNameState);
+    test("按名称查找端口时会先同步动态端口", lateNameNode.findOutputSlot("video_audio_1") >= 0, true);
+    test("控件值先恢复时按名称连接会自动同步端口", lateNameNode.connect("video_audio_1", lateNameSink, 0), true);
+    window.__app.graph._nodes = window.__app.graph._nodes.filter((n) => n !== lateNameNode && n !== lateNameSink);
     const graphOnlyLinkId = node.outputs[0].links[0];
     node.outputs[0].links = [];
     await sleep(5);
@@ -460,6 +553,83 @@
     restored.__kdAVUI.videoAudioCb.click(); await sleep(5);
     test("工作流重开后恢复隐藏连线", linkTargets(restored, "video_audio_1"), [[999, 2]]);
     window.__app.graph._nodes = window.__app.graph._nodes.filter((n) => n !== restored);
+
+    const configureNode = new AVNode(); configureNode.id = 831;
+    const configureSink = { id: 830, inputs: Array.from({ length: 4 }, (_, i) => ({
+      name: "s" + i, type: i < 2 ? "VIDEO" : "AUDIO", link: null,
+    })) };
+    window.__app.graph._nodes.push(configureNode, configureSink);
+    const configureState = A.readState(configureNode);
+    configureState.videos = [video("cfg-v1.mp4"), video("cfg-v2.mp4")];
+    configureState.audios = [audio("cfg-a1.wav")];
+    A.writeState(configureNode, configureState); A.build(configureNode);
+    connectKey(configureNode, "video_1", configureSink, 0);
+    connectKey(configureNode, "audio_1", configureSink, 2);
+    await sleep(5);
+    const configureKeys = portKeys(configureNode);
+    const configureTargets = [linkTargets(configureNode, "video_1"), linkTargets(configureNode, "audio_1")];
+    const configureLinks = [...graphLinks().entries()].filter(([, link]) => String(link.origin_id) === String(configureNode.id));
+    for (const [id] of configureLinks) deleteLink(id);
+    configureNode.onConfigure();
+    test("工作流配置期进入只增不删模式", configureNode.__kdAVGrowOnly, true);
+    configureNode.__kdAVUI.render();
+    test("配置期连线未恢复也不会收掉端口", portKeys(configureNode), configureKeys);
+    for (const [id, link] of configureLinks) setLink(id, link);
+    await sleep(250);
+    test("配置稳定后保留端口和连线", [configureNode.__kdAVGrowOnly, portKeys(configureNode),
+      linkTargets(configureNode, "video_1"), linkTargets(configureNode, "audio_1")],
+      [false, configureKeys, configureTargets[0], configureTargets[1]]);
+    configureNode.onConnectionsChange("output", 0); await sleep(5);
+    test("配置后的延时连线事件不会重建端口", [portKeys(configureNode),
+      linkTargets(configureNode, "video_1"), linkTargets(configureNode, "audio_1")],
+      [configureKeys, configureTargets[0], configureTargets[1]]);
+    window.__app.graph._nodes = window.__app.graph._nodes.filter((n) => n !== configureNode && n !== configureSink);
+
+    const reloadNode = new AVNode(); reloadNode.id = 833;
+    const reloadSink = { id: 832, inputs: [{ name: "v", type: "VIDEO", link: null }, { name: "a", type: "AUDIO", link: null }] };
+    window.__app.graph._nodes.push(reloadNode, reloadSink);
+    const reloadState = A.readState(reloadNode);
+    reloadState.videos = [video("reload-v1.mp4"), video("reload-v2.mp4")];
+    reloadState.audios = [audio("reload-a1.wav")]; reloadState.video_audio = true;
+    A.writeState(reloadNode, reloadState); A.build(reloadNode);
+    connectKey(reloadNode, "video_1", reloadSink, 0);
+    connectKey(reloadNode, "video_audio_1", reloadSink, 1);
+    await sleep(5);
+    const reloadKeys = portKeys(reloadNode);
+    const reloadTargets = [linkTargets(reloadNode, "video_1"), linkTargets(reloadNode, "video_audio_1")];
+    const reloadWire = JSON.parse(reloadNode.widgets[0].value);
+    const reloadLinks = [...graphLinks().entries()].filter(([, link]) => String(link.origin_id) === String(reloadNode.id));
+    reloadNode.outputs = Array.from({ length: 32 }, (_, i) => ({
+      name: "output_" + (i + 1), type: "*", links: [], draw() {}, drawCollapsed() {},
+      toJSON() { return { name: this.name, type: this.type }; },
+    }));
+    reloadLinks.forEach(([id], index) => reloadNode.outputs[index].links.push(id));
+    reloadNode.widgets[0].value = JSON.stringify(reloadWire);
+    test("重载样本保存了port_order", reloadWire.port_order, reloadKeys);
+    reloadNode.onConfigure(); await sleep(250);
+    test("重载配置已进入完成态", !!reloadNode.__kdAVJustConfigured, true);
+    test("重载配置无恢复异常", reloadNode.__kdAVRestoreError || null, null);
+    test("重载时按port_order恢复静态输出槽位", [portKeys(reloadNode), linkTargets(reloadNode, "video_1"),
+      linkTargets(reloadNode, "video_audio_1")], [reloadKeys, reloadTargets[0], reloadTargets[1]]);
+    window.__app.graph._nodes = window.__app.graph._nodes.filter((n) => n !== reloadNode && n !== reloadSink);
+
+    const lateConfigureNode = new AVNode(); lateConfigureNode.id = 835;
+    window.__app.graph._nodes.push(lateConfigureNode);
+    A.build(lateConfigureNode);
+    const lateConfigureState = A.readState(lateConfigureNode);
+    lateConfigureState.videos = [video("late-cfg-v1.mp4"), video("late-cfg-v2.mp4")];
+    lateConfigureState.audios = [audio("late-cfg-a1.wav")];
+    lateConfigureState.select = true;
+    lateConfigureState.picked_videos = ["input|late-cfg-v2.mp4"];
+    A.writeState(lateConfigureNode, lateConfigureState);
+    lateConfigureNode.onConfigure(); await sleep(250);
+    test("配置晚于界面构建时仍恢复已加载素材", [A.readState(lateConfigureNode).videos.map((x) => x.filename),
+      A.readState(lateConfigureNode).audios.map((x) => x.filename),
+      lateConfigureNode.__kdAVUI.sections.video.list.querySelectorAll(".kav-item").length,
+      lateConfigureNode.__kdAVUI.sections.audio.list.querySelectorAll(".kav-item").length],
+      [["late-cfg-v1.mp4", "late-cfg-v2.mp4"], ["late-cfg-a1.wav"], 2, 1]);
+    test("配置晚于界面构建时保留选择状态", A.readState(lateConfigureNode).picked_videos, ["input|late-cfg-v2.mp4"]);
+    window.__app.graph._nodes = window.__app.graph._nodes.filter((n) => n !== lateConfigureNode);
 
     const blockedSink = { id: 818, inputs: [{ name: "a", type: "AUDIO", link: 12345 }] };
     const blockedState = JSON.parse(JSON.stringify(savedAVState));
@@ -517,13 +687,44 @@
     const c1 = await waitFor(() => document.querySelector(".kd-lib .kd-cell[data-kd-pick-key='input|ref.mp4']"));
     const c2 = await waitFor(() => document.querySelector(".kd-lib .kd-cell[data-kd-pick-key='input|second.mp4']"));
     test("媒体库能同时列出多个视频", !!c1 && !!c2, true);
+    test("媒体库禁用原生拖动并允许从格子上框选", [c1 && c1.draggable,
+      c1 && c1.firstElementChild.draggable], [false, false]);
+    await waitFor(() => {
+      const body = document.querySelector(".kd-libbody"), cell = body && body.querySelector(".kd-cell");
+      if (!body || !cell) return false;
+      const rect = cell.getBoundingClientRect();
+      return Math.abs(rect.width - rect.height) <= 1 &&
+        Math.abs(parseFloat(getComputedStyle(body).gridAutoRows) - rect.width) <= 1;
+    });
+    test("媒体库视频缩略图使用整齐正方形网格", (() => {
+      const body = document.querySelector(".kd-libbody"), cells = [...body.querySelectorAll(".kd-cell")];
+      const rects = cells.map((cell) => cell.getBoundingClientRect());
+      const style = getComputedStyle(body);
+      const byX = [...rects].sort((a, b) => a.left - b.left);
+      return [style.display, rects.every((r) => Math.abs(r.width - r.height) <= 1),
+        Math.abs(parseFloat(style.gridAutoRows) - rects[0].width) <= 1,
+        rects.every((r) => Math.abs(r.width - rects[0].width) <= 1),
+        byX.every((r, i) => i === 0 || r.left >= byX[i - 1].right - 0.5)];
+    })(), ["grid", true, true, true, true]);
+    const durationBadge = await waitFor(() => document.querySelector(".kav-lib-duration:not([hidden])"));
+    test("媒体库缩略图显示时长", durationBadge && durationBadge.textContent, "0:03");
     if (c1 && c2) {
-      c1.click(); c2.click();
+      marqueeCells([c1, c2]);
+      const outputRef = document.querySelector(".kd-lib .kd-cell[data-kd-pick-key='output|ref.mp4']");
+      if (outputRef) tapCell(outputRef);
+      test("媒体库支持拖框多选并可取消不需要的项", [document.querySelector(".kd-libfoot .kd-p").textContent,
+        c1.classList.contains("on"), c2.classList.contains("on"), c1.style.outline !== "none"],
+        ["加入 2 个", true, true, true]);
+      marqueeCells([c1]);
+      test("媒体库在已选素材上再次框选会取消选择", [c1.classList.contains("on"),
+        c2.classList.contains("on"), document.querySelector(".kd-libfoot .kd-p").textContent],
+        [false, true, "加入 1 个"]);
+      marqueeCells([c1]);
       document.querySelector(".kd-libfoot .kd-p").click();
       await sleep(0);
     }
     st = A.readState(node);
-    test("媒体库多选后加入视频列表", st.videos.map((x) => x.filename), ["ref.mp4", "second.mp4"]);
+    test("媒体库多选后加入视频列表", st.videos.map((x) => x.filename), ["second.mp4", "ref.mp4"]);
 
     const replaceNode = new AVNode(); replaceNode.id = 812;
     window.__app.graph._nodes.push(replaceNode);
@@ -534,20 +735,24 @@
     replaceNode.__kdAVUI.sections.video.choose.click();
     const secondPick = await waitFor(() => document.querySelector(".kd-lib .kd-cell[data-kd-pick-key='input|second.mp4']"));
     if (secondPick) { secondPick.click(); document.querySelector(".kd-libfoot .kd-p").click(); await sleep(0); }
-    test("再次从媒体库加载会替换旧视频而非累积", A.readState(replaceNode).videos.map((x) => x.filename),
-      ["second.mp4"]);
+    test("再次从媒体库加载会追加且不去重已有素材", A.readState(replaceNode).videos.map((x) => x.filename),
+      ["ref.mp4", "second.mp4"]);
+    replaceNode.__kdAVUI.sections.video.choose.click();
+    const duplicatePick = await waitFor(() => document.querySelector(".kd-lib .kd-cell[data-kd-pick-key='input|ref.mp4']"));
+    if (duplicatePick) { duplicatePick.click(); document.querySelector(".kd-libfoot .kd-p").click(); await sleep(0); }
+    test("重复加入同一视频不会产生重复项", A.readState(replaceNode).videos.map((x) => x.filename),
+      ["ref.mp4", "second.mp4"]);
     window.__app.graph._nodes = window.__app.graph._nodes.filter((n) => n !== replaceNode);
 
     ui.sections.audio.same.click();
     st = A.readState(node);
     test("视频音轨可批量配对到音频列表", st.audios.map((x) => [x.filename, x.extract_audio]),
-      [["ref.mp4", true], ["second.mp4", true]]);
+      [["second.mp4", true], ["ref.mp4", true]]);
 
     ui.framesMode.click();
     st = A.readState(node);
     test("多选后可切换视频帧模式", st.output_mode, "frames");
-    test("帧设置区位于双槽下方且不收缩", [ui.sections.video.box.parentElement.nextElementSibling === ui.frames,
-      getComputedStyle(ui.frames).flexShrink], [true, "0"]);
+    test("帧模式不再显示额外参数区", !ui.card.querySelector(".kav-frames"), true);
     test("帧模式只显示IMAGE端口且移除旧VIDEO端口", [node.outputs.some((o) => o.__kdAVKey === "video_1"),
       node.outputs[0].__kdAVKey, node.outputs[0].type, noHiddenPorts(node)], [false, "frames_1", "IMAGE", true]);
 
@@ -558,7 +763,7 @@
     await A.runAV(node);
     test("批次多选逐组提交", queued.map((s) => s.cursor), [0, 1]);
     test("批次每组使用各自视频和音频", queued.map((s) => [s.videos[s.cursor].filename, s.audios[s.cursor].filename]),
-      [["ref.mp4", "ref.mp4"], ["second.mp4", "second.mp4"]]);
+      [["second.mp4", "second.mp4"], ["ref.mp4", "ref.mp4"]]);
     test("批次结束恢复交互", ui.body.inert, false);
 
     queued.length = 0; ui.batchCb.click(); await A.runAV(node);
@@ -570,22 +775,26 @@
     ui.sections.audio.file.dispatchEvent(new Event("change"));
     await sleep(350);
     st = A.readState(node);
-    test("音频槽上传视频会作为音轨素材加入", st.audios[st.audios.length - 1].kind === "video" && st.audios[st.audios.length - 1].extract_audio, true);
+    test("音频槽上传视频会追加为音轨素材且保留原列表", [st.audios.map((x) => x.filename),
+      st.audios[st.audios.length - 1].kind === "video" && st.audios[st.audios.length - 1].extract_audio],
+      [["second.mp4", "ref.mp4", "uploaded.mp4"], true]);
 
     const uploadNode = new AVNode(); uploadNode.id = 817;
     window.__app.graph._nodes.push(uploadNode);
     A.build(uploadNode);
     const multiUpload = new DataTransfer();
-    multiUpload.items.add(new File(["one"], "multi-one.mp4", { type: "video/mp4" }));
-    multiUpload.items.add(new File(["two"], "multi-two.mp4", { type: "video/mp4" }));
+    for (let i = 0; i < 10; i++) {
+      multiUpload.items.add(new File(["video"], "multi-" + i + ".mp4", { type: "video/mp4" }));
+    }
     Object.defineProperty(uploadNode.__kdAVUI.sections.video.file, "files", {
       configurable: true, value: multiUpload.files,
     });
     test("上传控件支持多文件", uploadNode.__kdAVUI.sections.video.file.multiple, true);
     uploadNode.__kdAVUI.sections.video.file.dispatchEvent(new Event("change"));
-    await sleep(650);
-    test("一次上传多个视频全部加入", A.readState(uploadNode).videos.map((x) => x.filename),
-      ["multi-one.mp4", "multi-two.mp4"]);
+    await sleep(2600);
+    test("普通模式上传超过八个也全部加入", A.readState(uploadNode).videos.map((x) => x.filename),
+      Array.from({ length: 10 }, (_, i) => "multi-" + i + ".mp4"));
+    test("普通模式仍只输出前八组", A.pairCount(A.readState(uploadNode)), 8);
     window.__app.graph._nodes = window.__app.graph._nodes.filter((n) => n !== uploadNode);
 
     const setNode = new AVNode(); setNode.id = 819;
@@ -633,9 +842,13 @@
     await settleLayout();
     const mediaGeometry = measureCard(node);
     window.__avGeometry.media = mediaGeometry;
-    test("有素材列表保持两列且在槽内独立滚动", [mediaGeometry.list.maxHeight, mediaGeometry.list.overflowY,
+    test("有素材列表按宽度自动分列且在槽内独立滚动", [mediaGeometry.list.maxHeight, mediaGeometry.list.overflowY,
       mediaGeometry.list.scrollHeight > mediaGeometry.list.clientHeight, mediaGeometry.list.items,
-      mediaGeometry.list.columns], ["none", "auto", true, 10, 2]);
+      mediaGeometry.list.columns > 2], ["none", "auto", true, 10, true]);
+    node.setSize([300, 300]); await settleLayout();
+    const narrowColumns = getComputedStyle(ui.sections.video.list).gridTemplateColumns.split(" ").length;
+    test("节点变窄后列表自动减少列数", narrowColumns < mediaGeometry.list.columns, true);
+    node.setSize([460, 300]); await settleLayout();
     test("素材列表各自滚动且body不整体滚动", [mediaGeometry.lists.every((list) =>
       list.overflowY === "auto" && list.maxHeight === "none" && list.scrollHeight > list.clientHeight),
       mediaGeometry.bodyOverflowY, mediaGeometry.body[1] <= mediaGeometry.body[0] + 1], [true, "hidden", true]);
@@ -643,10 +856,10 @@
       node.size[0] >= 460, mediaGeometry.body[1] <= mediaGeometry.body[0] + 1, mediaGeometry.footGap <= 2],
       [300, 300, true, true, true]);
     test("普通模式读取完整10项但只输出8组", [A.readState(node).videos.length, A.pairCount(A.readState(node))], [10, 8]);
-    test("普通模式超过8组显示批次提示", node.__kdAVUI.status.textContent, "普通模式仅输出前8组，更多请开启批次");
+    test("普通模式运行按钮不显示说明文字", [ui.run.textContent, !!ui.card.querySelector(".kav-foot .kav-meta")], ["运行", false]);
     st.batch = true; st.cursor = 9; A.writeState(node, st); ui.render();
     test("批次模式保留10项并按实际count限制cursor", [A.pairCount(A.readState(node)), A.readState(node).cursor,
-      node.__kdAVUI.status.textContent], [10, 9, "批次模式：共 10 段"]);
+      ui.run.textContent], [10, 9, "跑 10 组"]);
 
     st = A.readState(node); st.videos = [video("only.mp4")]; st.audios = []; st.picked_videos = []; st.picked_audios = [];
     st.output_mode = "video"; st.batch = false; st.select = false; A.writeState(node, st); ui.render();
@@ -656,6 +869,52 @@
     segmentTrim.querySelector(".kav-seg-btn").click();
     let segPop = await waitFor(() => document.querySelector(".kav-seg-pop"));
     test("视频工具条可打开固定分段浮层", !!segPop && !document.querySelector(".kav-trim-pop"), true);
+    test("分段默认按镜头并使用TransNetV2", [
+      segPop.querySelectorAll(".kav-seg-tabs button")[1].classList.contains("on"),
+      segPop.querySelector(".kav-seg-shot-fields").hidden,
+      segPop.querySelector(".kav-seg-shot-fields select").value,
+      Number(segPop.querySelector(".kav-seg-shot-fields input").value),
+    ], [true, false, "transnet", 0.5]);
+    test("分段预览使用自定义播放器控件", [segPop.querySelector("video").controls,
+      !!segPop.querySelector(".kav-seg-player"), !!segPop.querySelector(".kav-seg-seek input"),
+      !!segPop.querySelector(".kav-seg-speed"), !!segPop.querySelector(".kav-seg-fullscreen")],
+      [false, true, true, true, true]);
+    const segPlay = segPop.querySelector(".kav-seg-play");
+    segPlay.click();
+    test("自定义播放按钮切换播放状态", segPlay.dataset.state, "playing");
+    segPlay.click();
+    test("自定义播放按钮可暂停", segPlay.dataset.state, "paused");
+    const segSpeed = segPop.querySelector(".kav-seg-speed");
+    segSpeed.value = "1.5"; segSpeed.dispatchEvent(new Event("change"));
+    test("播放器支持倍速", segPop.querySelector("video").playbackRate, 1.5);
+    const segMute = segPop.querySelector(".kav-seg-mute");
+    segMute.click();
+    test("播放器支持取消静音", segPop.querySelector("video").muted, false);
+    segMute.click();
+    test("播放器支持重新静音", segPop.querySelector("video").muted, true);
+    const segVideoControl = segPop.querySelector("video");
+    segVideoControl.currentTime = 2; segVideoControl.dispatchEvent(new Event("timeupdate"));
+    segPop.querySelector(".kav-seg-next-frame").click();
+    test("播放器支持逐帧前进", Math.round(segVideoControl.currentTime * 1000), 2033);
+    segPop.querySelector(".kav-seg-prev-frame").click();
+    test("播放器支持逐帧后退", Math.round(segVideoControl.currentTime * 1000), 2000);
+    const segSeek = segPop.querySelector(".kav-seg-seek input");
+    segSeek.value = "500"; segSeek.dispatchEvent(new Event("input"));
+    test("自定义进度条可拖动定位", segVideoControl.currentTime, 5);
+    segPop.querySelector(".kav-seg-close").click();
+    test("分段浮层右上角关闭按钮可点击", !document.querySelector(".kav-seg-pop"), true);
+    ui.sections.video.list.querySelector(".kav-item").dispatchEvent(new MouseEvent("mouseenter"));
+    const reopenTrim = await waitFor(() => document.querySelector(".kav-trim-pop"));
+    reopenTrim.querySelector(".kav-seg-btn").click();
+    segPop = await waitFor(() => document.querySelector(".kav-seg-pop"));
+    const segPreviewRect = segPop.querySelector(".kav-seg-preview").getBoundingClientRect();
+    const segControlsRect = segPop.querySelector(".kav-seg-controls").getBoundingClientRect();
+    test("分段浮层宽屏为预览在左参数在右", window.innerWidth <= 720 ||
+      segPreviewRect.right <= segControlsRect.left + 1, true);
+    test("分段关闭按钮点击区域至少32px", (() => {
+      const rect = segPop.querySelector(".kav-seg-close").getBoundingClientRect();
+      return rect.width >= 32 && rect.height >= 32;
+    })(), true);
     const otherAV = new AVNode(); otherAV.id = 820;
     window.__app.graph._nodes.push(otherAV); A.build(otherAV); otherAV.__kdAVUI.render();
     test("其他节点重绘不关闭当前分段浮层", document.querySelector(".kav-seg-pop") === segPop, true);
@@ -666,10 +925,22 @@
     test("分段浮层在小屏内且列表可滚动", [segRect.left >= 0, segRect.top >= 0,
       segRect.right <= window.innerWidth + 1, segRect.bottom <= window.innerHeight + 1,
       getComputedStyle(segPop.querySelector(".kav-seg-list")).overflowY], [true, true, true, true, "auto"]);
+    segPop.querySelectorAll(".kav-seg-tabs button")[0].click();
     test("按时长默认15秒并保留尾段", [Number(segPop.querySelector(".kav-seg-duration-fields input").value),
       segPop.querySelector(".kav-seg-duration-fields select").value], [15, "keep"]);
+    segPop.style.top = Math.max(8, window.innerHeight - segPop.offsetHeight - 8) + "px";
     segPop.querySelector(".kav-seg-primary").click();
     await waitFor(() => document.querySelectorAll(".kav-seg-row").length === 2);
+    await waitFor(() => segPop.querySelector(".kav-seg-message").textContent.includes("分析完成"));
+    await sleep(120);
+    await waitFor(() => {
+      const rect = segPop.getBoundingClientRect();
+      return rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth + 1 && rect.bottom <= window.innerHeight + 1;
+    });
+    test("分析后弹窗变高仍自动收回视口边界内", (() => {
+      const rect = segPop.getBoundingClientRect();
+      return [rect.left >= 0, rect.top >= 0, rect.right <= window.innerWidth + 1, rect.bottom <= window.innerHeight + 1];
+    })(), [true, true, true, true]);
     test("按时长分析完成显示两段", document.querySelectorAll(".kav-seg-row").length, 2);
     test("分段行在小屏不横向溢出", [...document.querySelectorAll(".kav-seg-row")].every((r) => r.scrollWidth <= r.clientWidth + 1), true);
     test("分析完成阶段使用中文", segPop.querySelector(".kav-seg-message").textContent, "分析完成：共 2 段");
@@ -750,11 +1021,12 @@
     shotTrim.querySelector(".kav-seg-btn").click();
     segPop = await waitFor(() => document.querySelector(".kav-seg-pop"));
     segPop.querySelectorAll(".kav-seg-tabs button")[1].click();
-    test("按镜头默认灵敏度0.22最短1秒", [Number(segPop.querySelector(".kav-seg-shot-fields input").value),
-      Number(segPop.querySelectorAll(".kav-seg-shot-fields input")[1].value)], [0.22, 1]);
+    test("按镜头默认灵敏度0.5最短1秒", [Number(segPop.querySelector(".kav-seg-shot-fields input").value),
+      Number(segPop.querySelectorAll(".kav-seg-shot-fields input")[1].value)], [0.5, 1]);
     const shotEngine = segPop.querySelector(".kav-seg-shot-fields select");
     const shotThreshold = segPop.querySelector(".kav-seg-shot-fields input");
-    test("按镜头默认使用快速帧差引擎", shotEngine.value, "fast");
+    test("按镜头默认使用TransNetV2引擎", shotEngine.value, "transnet");
+    shotEngine.value = "fast"; shotEngine.dispatchEvent(new Event("change"));
     segPop.querySelector(".kav-seg-primary").click();
     await waitFor(() => document.querySelectorAll(".kav-seg-row").length === 3);
     test("按镜头分析显示三段及置信度", [...document.querySelectorAll(".kav-seg-confidence")].map((x) => x.textContent), ["91%", "76%", "88%"]);
@@ -917,12 +1189,12 @@
     batchTrim.querySelector(".kav-seg-btn").click();
     segPop = await waitFor(() => document.querySelector(".kav-seg-pop"));
     test("分段浮层按批次显示500段上限", segPop.querySelector(".kav-seg-foot .kd-p").textContent, "加入节点（最多 500 段）");
-    test("小屏顶部全局开关与状态行不溢出", (() => {
+    test("小屏顶部全局开关与底栏不溢出", (() => {
       const card = node.__kdAVUI.card, r = card.getBoundingClientRect();
       return [r.left >= -1, r.right <= window.innerWidth + 1,
         [...card.querySelectorAll(".kd-top .kd-sw")].every((el) => el.getBoundingClientRect().right <= r.right + 1),
-        node.__kdAVUI.status.textContent];
-    })(), [true, true, true, "批次模式：共 1 段"]);
+        !card.querySelector(".kav-foot .kav-meta")];
+    })(), [true, true, true, true]);
     test("小屏双槽标题按钮与列表无横向溢出", (() => {
       const card = node.__kdAVUI.card;
       const selectors = [".kav-slots", ".kav-slot", ".kav-slot-hd", ".kav-slot-hd button", ".kav-list", ".kav-item"];
@@ -973,6 +1245,77 @@
       window.__app.graph.links = originalLinks;
     }
     test("服务器graph.links继续使用Map", window.__app.graph.links instanceof Map, true);
+
+    const matrixResults = [];
+    let matrixSeq = 0;
+    for (const loaded of [false, true]) {
+      for (const outputMode of ["video", "frames"]) {
+        for (const videoAudio of [false, true]) {
+          for (const batch of [false, true]) {
+            for (const select of [false, true]) {
+              const matrixNode = new AVNode(); matrixNode.id = 1200 + matrixSeq;
+              const matrixSink = { id: 2200 + matrixSeq, inputs: Array.from({ length: 32 }, (_, i) => ({
+                name: "slot" + i, type: "*", link: null,
+              })) };
+              matrixSeq++;
+              window.__app.graph._nodes.push(matrixNode, matrixSink);
+              const matrixState = A.readState(matrixNode);
+              matrixState.videos = loaded ? [video("matrix-v1.mp4"), video("matrix-v2.mp4")] : [];
+              matrixState.audios = loaded ? [audio("matrix-a1.wav"), audio("matrix-a2.wav")] : [];
+              matrixState.output_mode = outputMode; matrixState.video_audio = videoAudio;
+              matrixState.batch = batch; matrixState.select = select;
+              matrixState.picked_videos = []; matrixState.picked_audios = [];
+              A.writeState(matrixNode, matrixState); A.build(matrixNode);
+              const initialKeys = portKeys(matrixNode);
+              const connectedKeys = new Set();
+              const failures = [];
+              let sinkSlot = 0;
+              for (let round = 0; round < 40; round++) {
+                const fresh = portKeys(matrixNode).filter((key) => !connectedKeys.has(key));
+                if (!fresh.length) break;
+                for (const key of fresh) {
+                  const index = matrixNode.outputs.findIndex((o) => (o.__kdAVKey || o.name) === key);
+                  const ok = index >= 0 && matrixNode.connect(index, matrixSink, sinkSlot++);
+                  if (!ok) failures.push("connect:" + key);
+                  connectedKeys.add(key);
+                }
+                await sleep(5);
+              }
+              const finalKeys = portKeys(matrixNode);
+              const firstAudio = finalKeys.findIndex((key) => /^audio_\d+$/.test(key));
+              if (firstAudio >= 0 && finalKeys.slice(firstAudio).some((key) => !/^audio_\d+$/.test(key))) {
+                failures.push("audio-not-bottom");
+              }
+              if (initialKeys.length > 3) failures.push("initial-prelaid:" + initialKeys.join(","));
+              for (const key of connectedKeys) {
+                if (!finalKeys.includes(key)) failures.push("lost-visible:" + key);
+              }
+              const originalTargets = new Map([...connectedKeys].map((key) => [key, linkTargets(matrixNode, key)]));
+              const otherMode = outputMode === "video" ? "frames" : "video";
+              (otherMode === "video" ? matrixNode.__kdAVUI.videoMode : matrixNode.__kdAVUI.framesMode).click();
+              await sleep(5);
+              for (const [key, targets] of originalTargets) {
+                if (/^audio_\d+$/.test(key) && JSON.stringify(linkTargets(matrixNode, key)) !== JSON.stringify(targets)) {
+                  failures.push("audio-link-mode-switch:" + key);
+                }
+              }
+              (outputMode === "video" ? matrixNode.__kdAVUI.videoMode : matrixNode.__kdAVUI.framesMode).click();
+              await sleep(5);
+              for (const [key, targets] of originalTargets) {
+                if (JSON.stringify(linkTargets(matrixNode, key)) !== JSON.stringify(targets)) {
+                  failures.push("restore:" + key);
+                }
+              }
+              matrixResults.push({ loaded, outputMode, videoAudio, batch, select, initialKeys, finalKeys, failures });
+              window.__app.graph._nodes = window.__app.graph._nodes.filter((n) => n !== matrixNode && n !== matrixSink);
+            }
+          }
+        }
+      }
+    }
+    test("端口状态矩阵：所有显示口可连线且模式切换保留连线", matrixResults.filter((item) => item.failures.length)
+      .map((item) => ({ ...item, failures: item.failures })), []);
+    test("端口状态矩阵覆盖32种组合", matrixResults.length, 32);
 
     ui.sections.video.list.querySelector(".kav-item").dispatchEvent(new MouseEvent("mouseenter"));
     await waitFor(() => document.querySelector(".kav-seg-pop"));

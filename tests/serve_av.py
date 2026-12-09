@@ -66,7 +66,7 @@ def av_text():
     text = strip_module((ROOT / "web" / "kedou_av.js").read_text(encoding="utf-8"))
     prefix = "const app=window.__app; const fetch=window.__testFetch; const t=window.__t, initI18n=async()=>{}, onLocaleChange=()=>()=>{}, serverError=x=>x;\n"
     prefix += "const {ensureCss,thumbUrl,fetchLibrary,kdToast,nodeOnCanvas,settleQueueSubmission,kdGesture,hideMediaStateInput}=window.__kdTools;\n"
-    return prefix + text + "\nwindow.__avTools={readState,writeState,effectiveList,pairCount,pairAt,outputLayout,legacyOutputKey,build,runAV,cleanItem};\n"
+    return prefix + text + "\nwindow.__avTools={readState,writeState,effectiveList,pairCount,pairAt,outputLayout,legacyOutputKey,build,runAV,cleanItem,previewUrl};\n"
 
 
 def main():

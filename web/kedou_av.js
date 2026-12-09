@@ -27,28 +27,28 @@ const AV_CSS = [
   ".kav-slot-hd b{font-weight:600;}",
   ".kav-slot-hd .kav-grow{flex:1;min-width:0;}",
   ".kav-slot-hd .kd-btn{font-size:11px;padding:3px 8px;max-width:100%;white-space:normal;overflow-wrap:anywhere;}",
-  ".kav-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:max-content;gap:6px;flex:1;min-height:0;overflow:auto;align-content:start;}",
+  ".kav-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));grid-auto-rows:max-content;gap:6px;flex:1;min-height:0;overflow:auto;align-content:start;}",
   ".kav-item{position:relative;border:1px solid var(--border-color,#3a3a44);border-radius:7px;overflow:hidden;",
   "background:rgba(0,0,0,.18);cursor:pointer;min-width:0;}",
   ".kav-item.off{opacity:.42;}",
   ".kav-item.on{outline:2px solid var(--p-primary-color,#4a7dff);outline-offset:-2px;}",
   ".kav-item.drag-over{outline:2px dashed var(--p-primary-color,#4a7dff);outline-offset:-2px;}",
   ".kav-item img{display:block;width:100%;height:64px;object-fit:cover;background:#181820;}",
+  ".kav-item img.kav-video-thumb{height:auto;aspect-ratio:1/1;}",
   ".kav-item-name{display:block;padding:4px 22px 4px 20px;font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
   ".kav-item-no{position:absolute;left:5px;bottom:5px;min-width:16px;height:16px;line-height:16px;text-align:center;",
   "border-radius:8px;background:rgba(0,0,0,.7);color:#fff;font-size:10px;}",
   ".kav-item-del{position:absolute;right:3px;bottom:3px;width:18px;height:18px;border:0;border-radius:5px;",
   "background:rgba(0,0,0,.65);color:#fff;cursor:pointer;font-size:13px;line-height:16px;}",
   ".kav-empty{grid-column:1/-1;font-size:11px;color:var(--descrip-text,#9a9aa6);padding:8px 4px;text-align:center;}",
-  ".kav-frames{display:none;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;flex-shrink:0;}",
-  ".kav-frames.on{display:grid;}",
-  ".kav-frames label{display:flex;flex-direction:column;gap:3px;font-size:10px;color:var(--descrip-text,#9a9aa6);}",
-  ".kav-frames input{width:100%;box-sizing:border-box;background:var(--comfy-input-bg,#1b1b21);color:#eee;",
-  "border:1px solid var(--border-color,#3a3a44);border-radius:6px;padding:4px 5px;font:11px system-ui;}",
   ".kav-foot{display:flex;align-items:center;gap:6px;padding:7px 8px;border-top:1px solid var(--border-color,#3a3a44);flex-shrink:0;}",
-  ".kav-foot .kav-meta{min-width:0;overflow-wrap:anywhere;}",
   ".kav-run{margin-left:auto;}",
   ".kav-lib-preview{width:100%;height:74px;object-fit:cover;border-radius:6px;background:#181820;}",
+  ".kd-grid .kd-cell{min-width:0;padding:0;}",
+  ".kd-libbody.kd-grid{grid-auto-rows:120px;}",
+  ".kd-libbody.kd-grid .kd-cell{height:100%;width:100%;box-sizing:border-box;}",
+  ".kd-grid .kd-cell .kav-lib-preview{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:0;display:block;}",
+  ".kav-lib-duration{position:absolute;right:5px;top:5px;z-index:1;padding:2px 5px;border-radius:4px;background:rgba(0,0,0,.72);color:#fff;font:10px ui-monospace,monospace;line-height:1.2;pointer-events:none;}",
   ".kav-trim-pop{position:fixed;z-index:100020;width:min(380px,94vw);background:var(--interface-panel-surface,#20222a);",
   "color:var(--fg-color,#e7e7ea);border:1px solid var(--interface-stroke,#3a3a44);border-radius:10px;",
   "box-shadow:0 16px 42px rgba(0,0,0,.55);overflow:hidden;font:12px system-ui;}",
@@ -67,70 +67,121 @@ const AV_CSS = [
   ".kav-trim-range:active{cursor:grabbing;}",
   ".kav-trim-handle{position:absolute;top:0;bottom:0;width:7px;background:var(--p-primary-color,#4a7dff);cursor:ew-resize;z-index:1;}",
   ".kav-trim-hint{padding:0 9px 8px;color:var(--descrip-text,#9a9aa6);font-size:10.5px;}",
+  ".kav-audio-pop{position:fixed;z-index:100020;width:min(380px,94vw);background:var(--interface-panel-surface,#20222a);",
+  "color:var(--fg-color,#e7e7ea);border:1px solid var(--interface-stroke,#3a3a44);border-radius:10px;",
+  "box-shadow:0 16px 42px rgba(0,0,0,.55);overflow:hidden;font:12px system-ui;}",
+  ".kav-audio-name{padding:8px 10px;border-bottom:1px solid var(--interface-stroke,#3a3a44);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.78;}",
+  ".kav-audio-bar{display:flex;align-items:center;gap:8px;padding:8px 10px 4px;}",
+  ".kav-audio-play{width:30px;height:28px;border:1px solid var(--interface-stroke,#3a3a44);border-radius:6px;",
+  "background:transparent;color:inherit;cursor:pointer;display:grid;place-items:center;padding:0;flex:none;}",
+  ".kav-audio-play.is-playing{color:var(--p-primary-color,#4a7dff);border-color:var(--p-primary-color,#4a7dff);background:rgba(74,125,255,.12);}",
+  ".kav-audio-play svg{width:14px;height:14px;fill:currentColor;}",
+  ".kav-audio-time{font:10.5px ui-monospace,monospace;white-space:nowrap;color:var(--fg-color,#e7e7ea);opacity:.72;}",
+  ".kav-audio-track{position:relative;height:54px;margin:4px 10px 8px;border-radius:7px;overflow:hidden;cursor:crosshair;touch-action:none;",
+  "background:#16161c;border:1px solid var(--interface-stroke,#3a3a44);}",
+  ".kav-audio-wave{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;opacity:.62;pointer-events:none;}",
+  ".kav-audio-out{position:absolute;top:0;bottom:0;background:rgba(0,0,0,.62);pointer-events:none;}",
+  ".kav-audio-range{position:absolute;top:0;bottom:0;background:rgba(74,125,255,.2);border-top:1px solid var(--p-primary-color,#4a7dff);",
+  "border-bottom:1px solid var(--p-primary-color,#4a7dff);cursor:grab;touch-action:none;}",
+  ".kav-audio-range:active{cursor:grabbing;}",
+  ".kav-audio-handle{position:absolute;top:0;bottom:0;width:7px;background:var(--p-primary-color,#4a7dff);cursor:ew-resize;z-index:1;}",
+  ".kav-audio-hint{padding:0 10px 9px;color:var(--descrip-text,#9a9aa6);font-size:10.5px;}",
   ".kav-seg-btn{margin-left:auto;display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 7px;",
   "border:1px solid var(--interface-stroke,#3a3a44);border-radius:6px;background:transparent;color:inherit;",
   "opacity:.66;font:10.5px system-ui;cursor:pointer;}",
   ".kav-seg-btn:hover,.kav-seg-btn:focus-visible{opacity:1;border-color:var(--p-primary-color,#4a7dff);}",
   ".kav-seg-btn svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;}",
-  ".kav-seg-pop{position:fixed;z-index:100030;width:min(560px,calc(100vw - 16px));max-height:calc(100vh - 16px);",
-  "max-height:calc(100dvh - 16px);display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;",
-  "background:var(--interface-panel-surface,#20222a);",
-  "color:var(--fg-color,#e7e7ea);border:1px solid var(--interface-stroke,#3a3a44);border-radius:10px;",
-  "box-shadow:0 16px 42px rgba(0,0,0,.55);font:12px system-ui;}",
-  ".kav-seg-hd{display:flex;align-items:center;gap:8px;padding:9px 10px;border-bottom:1px solid var(--interface-stroke,#3a3a44);}",
-  ".kav-seg-title{min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
-  ".kav-seg-file{min-width:0;opacity:.6;font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
-  ".kav-seg-close{margin-left:auto;flex:0 0 24px;width:24px;height:24px;padding:0;border:0;border-radius:5px;",
-  "background:transparent;color:inherit;opacity:.65;cursor:pointer;}",
-  ".kav-seg-close:hover{opacity:1;background:rgba(127,127,127,.15);}",
-  ".kav-seg-close svg{display:block;width:14px;height:14px;margin:auto;fill:none;stroke:currentColor;stroke-width:1.8;}",
-  ".kav-seg-scroll{min-height:0;overflow:auto;padding:9px 10px;display:flex;flex-direction:column;gap:8px;}",
-  ".kav-seg-tabs{display:flex;gap:5px;}",
-  ".kav-seg-tabs button,.kav-seg-btn2{min-height:27px;border:1px solid var(--interface-stroke,#3a3a44);border-radius:6px;",
-  "background:transparent;color:inherit;font:11px system-ui;padding:4px 9px;cursor:pointer;}",
-  ".kav-seg-tabs button.on{color:var(--p-primary-color,#4a7dff);border-color:var(--p-primary-color,#4a7dff);background:rgba(74,125,255,.1);}",
-  ".kav-seg-form{display:flex;align-items:flex-end;gap:7px;flex-wrap:wrap;}",
+  ".kav-seg-pop{position:fixed;z-index:100030;width:min(920px,calc(100vw - 24px));max-height:calc(100vh - 24px);",
+  "max-height:calc(100dvh - 24px);display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;",
+  "background:var(--interface-panel-surface,#20222a);color:var(--fg-color,#e7e7ea);",
+  "border:1px solid var(--interface-stroke,#3a3a44);border-radius:14px;box-shadow:0 24px 64px rgba(0,0,0,.6);font:12px system-ui;}",
+  ".kav-seg-hd{display:flex;align-items:flex-start;gap:12px;padding:14px 16px;border-bottom:1px solid var(--interface-stroke,#3a3a44);flex:none;}",
+  ".kav-seg-heading{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;}",
+  ".kav-seg-title{min-width:0;font-size:14px;line-height:1.3;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+  ".kav-seg-file{min-width:0;opacity:.58;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+  ".kav-seg-close{position:relative;z-index:2;flex:0 0 32px;width:32px;height:32px;padding:0;border:1px solid transparent;border-radius:8px;",
+  "background:transparent;color:inherit;opacity:.72;cursor:pointer;display:grid;place-items:center;transition:background .15s,opacity .15s;}",
+  ".kav-seg-close:hover,.kav-seg-close:focus-visible{opacity:1;background:rgba(127,127,127,.16);border-color:var(--interface-stroke,#3a3a44);outline:none;}",
+  ".kav-seg-close svg{display:block;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;}",
+  ".kav-seg-scroll{min-height:0;overflow:auto;padding:14px 16px;display:grid;grid-template-columns:minmax(0,1.25fr) minmax(280px,.75fr);",
+  "grid-template-areas:'preview controls' 'results results';gap:14px;align-items:start;}",
+  ".kav-seg-preview{grid-area:preview;min-width:0;display:flex;flex-direction:column;gap:8px;}",
+  ".kav-seg-controls{grid-area:controls;min-width:0;display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--interface-stroke,#3a3a44);border-radius:10px;background:rgba(127,127,127,.05);}",
+  ".kav-seg-results{grid-area:results;min-width:0;display:flex;flex-direction:column;gap:7px;}",
+  ".kav-seg-tabs{display:flex;gap:4px;padding:3px;border:1px solid var(--interface-stroke,#3a3a44);border-radius:9px;background:rgba(0,0,0,.16);}",
+  ".kav-seg-tabs button{flex:1;min-height:32px;border:1px solid transparent;border-radius:6px;background:transparent;color:inherit;font:12px system-ui;cursor:pointer;opacity:.65;}",
+  ".kav-seg-tabs button.on{color:var(--fg-color,#fff);border-color:var(--interface-stroke,#4a4a55);background:var(--comfy-input-bg,#2a2b33);opacity:1;box-shadow:0 1px 4px rgba(0,0,0,.18);}",
+  ".kav-seg-form{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;}",
   ".kav-seg-form[hidden],.kav-seg-form label[hidden]{display:none;}",
-  ".kav-seg-foot .kd-btn,.kav-seg-previewbar .kd-btn{display:inline-flex;align-items:center;gap:5px;}",
-  ".kav-seg-foot .kd-btn svg,.kav-seg-previewbar .kd-btn svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;}",
-  ".kav-seg-form label{display:flex;flex-direction:column;gap:3px;min-width:92px;font-size:10.5px;opacity:.8;}",
-  ".kav-seg-form input,.kav-seg-form select{box-sizing:border-box;width:100%;min-height:27px;border:1px solid var(--interface-stroke,#3a3a44);",
-  "border-radius:6px;background:var(--comfy-input-bg,#1b1b21);color:#eee;font:11px system-ui;padding:3px 6px;}",
-  ".kav-seg-primary{border-color:var(--p-primary-color,#4a7dff)!important;color:var(--p-primary-color,#4a7dff)!important;}",
-  ".kav-seg-pop button:disabled{opacity:.45;cursor:not-allowed;}",
-  ".kav-seg-video{display:block;width:100%;height:clamp(110px,22vh,200px);min-height:0;object-fit:contain;background:#111;}",
-  ".kav-seg-previewbar{display:flex;align-items:center;gap:7px;flex-wrap:wrap;}",
-  ".kav-seg-time{font:10.5px ui-monospace,monospace;opacity:.7;}",
-  ".kav-seg-progress{display:grid;grid-template-columns:minmax(0,1fr) 38px;align-items:center;gap:7px;}",
-  ".kav-seg-progress progress{width:100%;height:7px;accent-color:var(--p-primary-color,#4a7dff);}",
-  ".kav-seg-message{min-height:15px;font-size:11px;line-height:1.45;opacity:.75;overflow-wrap:anywhere;}",
-  ".kav-seg-message.error{color:var(--error-text,#ff6b6b);opacity:1;}",
-  ".kav-seg-engine-hint{padding:0 2px;color:var(--fg-color,#e7e7ea);font-size:10.5px;line-height:1.45;opacity:.6;overflow-wrap:anywhere;}",
-  ".kav-seg-engine-hint[hidden]{display:none;}",
-  ".kav-seg-timeline{position:relative;height:30px;border-radius:5px;overflow:hidden;background:rgba(127,127,127,.18);}",
+  ".kav-seg-form label{display:flex;flex:1;flex-direction:column;gap:5px;min-width:104px;font-size:11px;color:var(--fg-color,#e7e7ea);opacity:.78;}",
+  ".kav-seg-form input,.kav-seg-form select{box-sizing:border-box;width:100%;min-height:34px;border:1px solid var(--interface-stroke,#3a3a44);",
+  "border-radius:7px;background:var(--comfy-input-bg,#1b1b21);color:var(--fg-color,#eee);font:12px system-ui;padding:5px 8px;}",
+  ".kav-seg-actions{display:flex;gap:8px;margin-top:2px;}",
+  ".kav-seg-actions .kd-btn{flex:1;min-height:34px;}",
+  ".kav-seg-primary{background:var(--p-primary-color,#4a7dff)!important;border-color:var(--p-primary-color,#4a7dff)!important;color:#fff!important;}",
+  ".kav-seg-primary:hover:not(:disabled){filter:brightness(1.08);}",
+  ".kav-seg-pop button:disabled{opacity:.42;cursor:not-allowed;}",
+  ".kav-seg-video{display:block;width:100%;height:clamp(180px,32vh,310px);min-height:0;object-fit:contain;background:#0d0d10;}",
+  ".kav-seg-player{overflow:hidden;border:1px solid var(--interface-stroke,#3a3a44);border-radius:10px;background:#0d0d10;}",
+  ".kav-seg-player-controls{padding:7px 10px 9px;background:linear-gradient(180deg,rgba(20,21,26,.96),rgba(14,15,19,.99));border-top:1px solid rgba(255,255,255,.07);}",
+  ".kav-seg-seek{position:relative;display:flex;align-items:center;height:14px;margin-bottom:5px;}",
+  ".kav-seg-seek-rail{position:absolute;left:0;right:0;height:4px;overflow:hidden;border-radius:999px;background:rgba(255,255,255,.14);pointer-events:none;}",
+  ".kav-seg-seek-buffer,.kav-seg-seek-progress{position:absolute;left:0;top:0;height:100%;width:0;border-radius:999px;}",
+  ".kav-seg-seek-buffer{background:rgba(255,255,255,.22);}.kav-seg-seek-progress{background:var(--p-primary-color,#4a7dff);}",
+  ".kav-seg-seek input{appearance:none;-webkit-appearance:none;position:relative;z-index:2;width:100%;height:14px;margin:0;background:transparent;cursor:pointer;}",
+  ".kav-seg-seek input::-webkit-slider-runnable-track{height:4px;background:transparent;}",
+  ".kav-seg-seek input::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:11px;height:11px;margin-top:-3.5px;border:2px solid #fff;border-radius:50%;background:var(--p-primary-color,#4a7dff);box-shadow:0 1px 5px rgba(0,0,0,.45);}",
+  ".kav-seg-seek input::-moz-range-track{height:4px;background:transparent;}.kav-seg-seek input::-moz-range-thumb{width:8px;height:8px;border:2px solid #fff;border-radius:50%;background:var(--p-primary-color,#4a7dff);}",
+  ".kav-seg-player-row{display:flex;align-items:center;gap:5px;min-width:0;}",
+  ".kav-seg-player-btn{display:inline-grid;place-items:center;flex:0 0 28px;width:28px;height:28px;padding:0;border:1px solid transparent;border-radius:7px;background:transparent;color:#f2f3f7;opacity:.82;cursor:pointer;transition:opacity .12s ease,background .12s ease,border-color .12s ease;}",
+  ".kav-seg-player-btn:hover{opacity:1;background:rgba(255,255,255,.09);border-color:rgba(255,255,255,.08);}",
+  ".kav-seg-player-btn:focus-visible{outline:2px solid var(--p-primary-color,#4a7dff);outline-offset:1px;opacity:1;}",
+  ".kav-seg-player-btn svg{width:16px;height:16px;fill:currentColor;stroke:none;}",
+  ".kav-seg-player-time{flex:0 0 auto;padding:0 4px;color:rgba(255,255,255,.76);font:10.5px ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums;white-space:nowrap;}",
+  ".kav-seg-player-spacer{flex:1;min-width:4px;}",
+  ".kav-seg-volume{appearance:none;-webkit-appearance:none;width:62px;height:14px;margin:0 2px;background:transparent;cursor:pointer;}",
+  ".kav-seg-volume::-webkit-slider-runnable-track{height:3px;border-radius:999px;background:rgba(255,255,255,.24);}.kav-seg-volume::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:9px;height:9px;margin-top:-3px;border:0;border-radius:50%;background:#fff;}",
+  ".kav-seg-volume::-moz-range-track{height:3px;background:rgba(255,255,255,.24);}.kav-seg-volume::-moz-range-thumb{width:9px;height:9px;border:0;border-radius:50%;background:#fff;}",
+  ".kav-seg-speed{height:28px;padding:0 5px;border:1px solid rgba(255,255,255,.12);border-radius:7px;background:rgba(255,255,255,.06);color:#f2f3f7;font:11px system-ui;cursor:pointer;}",
+  ".kav-seg-player:fullscreen{display:flex;flex-direction:column;width:100vw;height:100vh;border:0;border-radius:0;background:#000;}",
+  ".kav-seg-player:fullscreen .kav-seg-video{flex:1;height:auto;}.kav-seg-player:fullscreen .kav-seg-player-controls{flex:none;padding:10px 16px 12px;}",
+  ".kav-seg-previewbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:2px 1px 0;}",
+  ".kav-seg-time{font:11px ui-monospace,monospace;opacity:.68;font-variant-numeric:tabular-nums;}",
+  ".kav-seg-timeline{position:relative;height:34px;border-radius:7px;overflow:hidden;background:rgba(127,127,127,.16);border:1px solid var(--interface-stroke,#3a3a44);}",
   ".kav-seg-block{position:absolute;top:0;bottom:0;min-width:2px;box-sizing:border-box;padding:0;border:0;border-right:2px solid var(--interface-panel-surface,#20222a);",
-  "background:rgba(74,125,255,.42);color:#fff;cursor:pointer;font:10px system-ui;}",
-  ".kav-seg-block:nth-child(3n+2){background:rgba(55,178,128,.48);}",
-  ".kav-seg-block:nth-child(3n+3){background:rgba(214,151,52,.5);}",
+  "background:rgba(74,125,255,.46);color:#fff;cursor:pointer;font:10px system-ui;}",
+  ".kav-seg-block:nth-child(3n+2){background:rgba(55,178,128,.5);}",
+  ".kav-seg-block:nth-child(3n+3){background:rgba(214,151,52,.54);}",
   ".kav-seg-block.selected{outline:2px solid var(--p-primary-color,#4a7dff);outline-offset:-2px;z-index:1;}",
-  ".kav-seg-head{display:flex;align-items:center;gap:7px;font-size:10.5px;opacity:.7;}",
-  ".kav-seg-list{max-height:210px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--interface-stroke,#3a3a44);border-radius:6px;}",
-  ".kav-seg-row{display:grid;grid-template-columns:20px minmax(54px,1fr) minmax(54px,1fr) 46px 44px 25px 25px;",
-  "align-items:center;gap:5px;padding:5px 6px;border-bottom:1px solid rgba(127,127,127,.18);}",
+  ".kav-seg-progress{display:grid;grid-template-columns:minmax(0,1fr) 38px;align-items:center;gap:8px;}",
+  ".kav-seg-progress progress{width:100%;height:6px;accent-color:var(--p-primary-color,#4a7dff);}",
+  ".kav-seg-message{min-height:18px;font-size:11px;line-height:1.5;opacity:.76;overflow-wrap:anywhere;}",
+  ".kav-seg-message.error{color:var(--error-text,#ff6b6b);opacity:1;}",
+  ".kav-seg-engine-hint{padding:8px 9px;border:1px solid rgba(74,125,255,.24);border-radius:7px;background:rgba(74,125,255,.08);",
+  "color:var(--fg-color,#e7e7ea);font-size:10.5px;line-height:1.5;overflow-wrap:anywhere;}",
+  ".kav-seg-engine-hint[hidden]{display:none;}",
+  ".kav-seg-head{display:flex;align-items:center;gap:8px;font-size:11px;opacity:.72;padding:0 1px;}",
+  ".kav-seg-list{max-height:240px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--interface-stroke,#3a3a44);border-radius:9px;background:rgba(0,0,0,.1);}",
+  ".kav-seg-row{display:grid;grid-template-columns:22px minmax(64px,1fr) minmax(64px,1fr) 58px 50px 30px 30px;",
+  "align-items:center;gap:7px;padding:7px 9px;border-bottom:1px solid rgba(127,127,127,.14);}",
   ".kav-seg-row:last-child{border-bottom:0;}",
   ".kav-seg-row.selected{background:rgba(74,125,255,.12);}",
-  ".kav-seg-row input[type=checkbox]{width:14px;height:14px;margin:0;accent-color:var(--p-primary-color,#4a7dff);}",
-  ".kav-seg-row input[type=number]{box-sizing:border-box;width:100%;min-width:0;height:25px;background:var(--comfy-input-bg,#1b1b21);",
-  "color:#eee;border:1px solid var(--interface-stroke,#3a3a44);border-radius:5px;font:10.5px ui-monospace,monospace;padding:2px 3px;}",
-  ".kav-seg-duration,.kav-seg-confidence{font:10px ui-monospace,monospace;opacity:.72;text-align:right;white-space:nowrap;}",
-  ".kav-seg-icon{width:25px;height:25px;padding:0;border:0;border-radius:5px;background:transparent;color:inherit;opacity:.6;cursor:pointer;}",
-  ".kav-seg-icon:hover:not(:disabled){opacity:1;background:rgba(127,127,127,.15);}",
-  ".kav-seg-icon svg{display:block;width:13px;height:13px;margin:auto;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;}",
-  ".kav-seg-foot{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:8px 10px;border-top:1px solid var(--interface-stroke,#3a3a44);}",
-  ".kav-seg-count{margin-right:auto;font-size:10.5px;opacity:.65;}",
-  ".kav-seg-empty{padding:12px 6px;text-align:center;font-size:11px;opacity:.6;}",
-  "@media(max-width:520px){.kav-seg-row{grid-template-columns:18px minmax(42px,1fr) minmax(42px,1fr) 38px 34px 24px 24px;gap:3px;padding:5px 4px;}",
-  ".kav-seg-form label{flex:1;min-width:78px;}.kav-seg-foot .kd-btn{flex:1;}}",
+  ".kav-seg-row input[type=checkbox]{width:15px;height:15px;margin:0;accent-color:var(--p-primary-color,#4a7dff);}",
+  ".kav-seg-row input[type=number]{box-sizing:border-box;width:100%;min-width:0;height:29px;background:var(--comfy-input-bg,#1b1b21);",
+  "color:var(--fg-color,#eee);border:1px solid var(--interface-stroke,#3a3a44);border-radius:6px;font:11px ui-monospace,monospace;padding:3px 5px;}",
+  ".kav-seg-duration,.kav-seg-confidence{font:10.5px ui-monospace,monospace;opacity:.7;text-align:right;white-space:nowrap;}",
+  ".kav-seg-icon{width:29px;height:29px;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:inherit;opacity:.6;cursor:pointer;display:grid;place-items:center;}",
+  ".kav-seg-icon:hover:not(:disabled){opacity:1;background:rgba(127,127,127,.15);border-color:var(--interface-stroke,#3a3a44);}",
+  ".kav-seg-icon svg{display:block;width:14px;height:14px;margin:auto;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;}",
+  ".kav-seg-foot{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:12px 16px;border-top:1px solid var(--interface-stroke,#3a3a44);background:rgba(0,0,0,.12);flex:none;}",
+  ".kav-seg-foot .kd-btn,.kav-seg-previewbar .kd-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px;padding:5px 12px;}",
+  ".kav-seg-foot .kd-btn svg,.kav-seg-previewbar .kd-btn svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;}",
+  ".kav-seg-count{margin-right:auto;font-size:11px;opacity:.68;}",
+  ".kav-seg-empty{padding:22px 12px;text-align:center;font-size:12px;opacity:.55;}",
+  "@media(max-width:720px){.kav-seg-scroll{grid-template-columns:minmax(0,1fr);grid-template-areas:'preview' 'controls' 'results';padding:12px;}",
+  ".kav-seg-video{height:clamp(150px,28vh,240px);}.kav-seg-hd{padding:12px;}.kav-seg-foot{padding:10px 12px;}}",
+  "@media(max-width:520px){.kav-seg-row{grid-template-columns:18px minmax(46px,1fr) minmax(46px,1fr) 40px 30px 27px 27px;gap:4px;padding:6px 5px;}",
+  ".kav-seg-form label{min-width:88px;}.kav-seg-foot .kd-btn{flex:1;}.kav-seg-volume{display:none;}.kav-seg-player-time{font-size:10px;padding:0 2px;}}",
 ];
 
 function ensureAvCss() {
@@ -467,12 +518,17 @@ function syncOutputs(node, state) {
   }
   videoCount = Math.min(AV_SLOTS, videoCount);
   audioCount = Math.min(AV_SLOTS, audioCount);
-  const nextLayout = [];
+  let nextLayout = [];
   for (let index = 1; index <= videoCount; index++) {
     nextLayout.push(mediaPrefix + "_" + index);
     if (state.video_audio) nextLayout.push("video_audio_" + index);
   }
   for (let index = 1; index <= audioCount; index++) nextLayout.push("audio_" + index);
+  if (node.__kdAVGrowOnly || (node.__kdAVJustConfigured && Date.now() - node.__kdAVJustConfigured < 1000)) {
+    const merged = node.outputs.map((port, index) => legacyOutputKey(port, index));
+    for (const key of nextLayout) if (!merged.includes(key)) merged.push(key);
+    nextLayout = merged.slice(0, AV_OUTPUT_SLOTS);
+  }
   const visibleKeys = new Set(nextLayout);
   const same = node.outputs.length === nextLayout.length &&
     node.outputs.every((port, index) => port && legacyOutputKey(port, index) === nextLayout[index]) &&
@@ -580,6 +636,58 @@ function syncOutputs(node, state) {
   try { node.setDirtyCanvas(true, true); } catch (_) {}
 }
 
+function restoreConfiguredOutputs(node, state) {
+  const order = (state.port_order || []).filter((key) => /^(video|frames|video_audio|audio)_\d+$/.test(key));
+  if (!order.length) return false;
+  const graph = node.graph || app.graph;
+  const links = [];
+  if (graph && graph.links) {
+    const entries = typeof graph.links.values === "function" ? graph.links.values() : Object.values(graph.links);
+    for (const link of entries) {
+      if (!link) continue;
+      const originId = Array.isArray(link) ? link[1] : link.origin_id;
+      if (String(originId) !== String(node.id)) continue;
+      const oldSlot = Number(Array.isArray(link) ? link[2] : link.origin_slot);
+      const key = order[oldSlot];
+      if (!key) continue;
+      const targetId = Array.isArray(link) ? link[3] : (link.target_id || link.target);
+      const targetSlot = Array.isArray(link) ? link[4] : link.target_slot;
+      if (targetId != null && targetSlot != null) links.push({ key, targetId, targetSlot });
+    }
+  }
+  node.__kdAVRebuildingOutputs = true;
+  try {
+    for (let index = node.outputs.length - 1; index >= 0; index--) {
+      if (typeof node.disconnectOutput === "function") node.disconnectOutput(index);
+    }
+    while (node.outputs.length) {
+      if (typeof node.removeOutput === "function") node.removeOutput(node.outputs.length - 1);
+      else node.outputs.pop();
+    }
+    order.forEach((key) => {
+      const info = avPortInfo(key);
+      if (typeof node.addOutput === "function") node.addOutput(key, info.type);
+      else node.outputs.push({ name: key, type: info.type, links: [] });
+      const port = node.outputs[node.outputs.length - 1];
+      if (!port) return;
+      port.__kdAVKey = key; port.name = key; port.type = info.type;
+      port.display_name = info.display_name; port.label = info.display_name; port.localized_name = info.display_name;
+    });
+    for (const link of links) {
+      const targetNode = graphNode(graph, link.targetId);
+      const index = order.indexOf(link.key);
+      if (!targetNode || index < 0) continue;
+      try {
+        if (typeof node.connect === "function") node.connect(index, targetNode, link.targetSlot);
+        else if (graph && typeof graph.link === "function") graph.link(node.outputs[index], targetNode.inputs && targetNode.inputs[link.targetSlot]);
+      } catch (_) {}
+    }
+  } finally {
+    node.__kdAVRebuildingOutputs = false;
+  }
+  return true;
+}
+
 function queueOutputSync(node) {
   const token = (node.__kdAVSyncToken = (node.__kdAVSyncToken || 0) + 1);
   const run = () => {
@@ -608,7 +716,7 @@ function previewUrl(item) {
   if (item.kind === "audio") return waveUrl(item, 320);
   const name = item.filename.split("/").pop();
   const sub = item.filename.includes("/") ? item.filename.slice(0, item.filename.lastIndexOf("/")) : "";
-  return thumbUrl(name, sub, 320, item.tab, "raw");
+  return thumbUrl(name, sub, 320, item.tab, "raw", item.trim_start);
 }
 
 async function mediaInfo(item) {
@@ -666,16 +774,23 @@ function openLibrary(slot, onPick) {
     tabs.appendChild(b);
   });
   const search = document.createElement("input"); search.placeholder = t("Search file name…");
-  const body = document.createElement("div"); body.className = "kd-libbody";
+  const body = document.createElement("div"); body.className = "kd-libbody kd-grid";
   const foot = document.createElement("div"); foot.className = "kd-libfoot";
   const cancel = document.createElement("button"); cancel.type = "button"; cancel.className = "kd-btn"; cancel.textContent = t("Cancel");
   const ok = document.createElement("button"); ok.type = "button"; ok.className = "kd-btn kd-p"; ok.textContent = t("Add"); ok.disabled = true;
   cancel.style.marginLeft = "auto"; foot.append(cancel, ok);
   top.append(title, tabs, search); win.append(top, body, foot); ov.appendChild(win); document.body.appendChild(ov);
-  let timer = null, previewObserver = null;
+  let timer = null, previewObserver = null, rowObserver = null, lastBodyWidth = 0;
+  const fitRows = () => {
+    const cell = body.querySelector(".kd-cell");
+    if (!cell) return;
+    const width = cell.getBoundingClientRect().width;
+    if (width > 0) body.style.gridAutoRows = width + "px";
+  };
   function close() {
     clearTimeout(timer); seq++;
     if (previewObserver) { previewObserver.disconnect(); previewObserver = null; }
+    if (rowObserver) { rowObserver.disconnect(); rowObserver = null; }
     ov.remove(); document.removeEventListener("keydown", onKey, true);
   }
   function onKey(e) { if (e.key === "Escape") close(); }
@@ -716,6 +831,16 @@ function openLibrary(slot, onPick) {
         }
       }, { root: body });
     }
+    if ("ResizeObserver" in window) {
+      lastBodyWidth = body.clientWidth;
+      rowObserver = new ResizeObserver(() => {
+        const width = body.clientWidth;
+        if (Math.abs(width - lastBodyWidth) < 1) return;
+        lastBodyWidth = width;
+        requestAnimationFrame(fitRows);
+      });
+      rowObserver.observe(body);
+    }
     const paintSelection = () => {
       ok.disabled = !selected.size;
       ok.textContent = selected.size ? t("Add {n}", { n: selected.size }) : t("Add");
@@ -725,29 +850,63 @@ function openLibrary(slot, onPick) {
         cell.style.outline = on ? "2px solid var(--p-primary-color,#4a7dff)" : "none";
       });
     };
+    kdGesture(body, () => Array.from(body.querySelectorAll(".kd-cell")), {
+      onCellTap(index, shift) {
+        const item = all[index];
+        if (!item) return;
+        if (shift && anchorIdx >= 0) {
+          const lo = Math.min(anchorIdx, index), hi = Math.max(anchorIdx, index);
+          for (let i = lo; i <= hi; i++) selected.set(all[i].id, all[i]);
+        } else if (selected.has(item.id)) selected.delete(item.id);
+        else selected.set(item.id, item);
+        anchorIdx = index; paintSelection();
+      },
+      onMarquee(indices) {
+        for (const index of indices) {
+          const item = all[index];
+          if (!item) continue;
+          if (selected.has(item.id)) selected.delete(item.id);
+          else selected.set(item.id, item);
+        }
+        anchorIdx = -1; paintSelection();
+      },
+      onBlankTap() { selected.clear(); anchorIdx = -1; paintSelection(); },
+    });
     const append = () => {
       const next = all.slice(shown, shown + 80);
       for (const item of next) {
         const index = shown++;
-        const cell = document.createElement("button");
+        const cell = document.createElement("div");
         cell.type = "button"; cell.className = "kd-cell"; cell.dataset.kdPickKey = item.id; cell.dataset.index = index;
+        cell.setAttribute("role", "button"); cell.tabIndex = 0;
+        cell.addEventListener("keydown", (ev) => {
+          if (ev.key !== "Enter" && ev.key !== " ") return;
+          ev.preventDefault(); cell.click();
+        });
         const img = document.createElement("img"); img.className = "kav-lib-preview"; img.loading = "lazy"; img.__kdItem = item;
+        img.draggable = false;
         const no = document.createElement("span"); no.className = "kd-no"; no.textContent = item.filename.split("/").pop();
-        cell.append(img, no);
+        const duration = document.createElement("span"); duration.className = "kav-lib-duration"; duration.hidden = true;
+        cell.append(img, no, duration);
+        mediaInfo(item).then((info) => {
+          if (!cell.isConnected || !info || !Number(info.duration)) return;
+          duration.textContent = formatDuration(Number(info.duration)); duration.hidden = false;
+        });
         cell.onclick = (ev) => {
-          if (ev.shiftKey && anchorIdx >= 0) {
-            const lo = Math.min(anchorIdx, index), hi = Math.max(anchorIdx, index);
-            for (let i = lo; i <= hi; i++) selected.set(all[i].id, all[i]);
-          } else if (selected.has(item.id)) selected.delete(item.id);
-          else selected.set(item.id, item);
-          anchorIdx = index; paintSelection();
+          if (ev.detail === 0) {
+            if (selected.has(item.id)) selected.delete(item.id);
+            else selected.set(item.id, item);
+            anchorIdx = index; paintSelection();
+          }
         };
         body.appendChild(cell);
         if (previewObserver) previewObserver.observe(img); else loadPreview(img, item);
       }
     };
     append();
-    body.onscroll = () => { if (shown < all.length && body.scrollTop + body.clientHeight >= body.scrollHeight - 160) append(); };
+    fitRows();
+    requestAnimationFrame(fitRows);
+    body.onscroll = () => { if (shown < all.length && body.scrollTop + body.clientHeight >= body.scrollHeight - 160) { append(); fitRows(); requestAnimationFrame(fitRows); } };
   }
   render();
 }
@@ -785,6 +944,14 @@ const SEG_ICONS = {
   merge: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h6v6H4zM14 13h6v6h-6zM10 8h5a4 4 0 0 1 4 4v1M7 11v4a3 3 0 0 0 3 3h4"/></svg>',
   export: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5"/></svg>',
   add: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zM14 5h4v14h-4z"/></svg>',
+  prevFrame: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v14l10-7zM18 5v14h2V5z"/></svg>',
+  nextFrame: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 5v14L8 12zM4 5h2v14H4z"/></svg>',
+  volume: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4zm12.5-1.5a5 5 0 0 1 0 9M19 5a8.5 8.5 0 0 1 0 14"/></svg>',
+  muted: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4zm13 1 5 5m0-5-5 5"/></svg>',
+  fullscreen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg>',
+  exitFullscreen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h5V3m8 0v5h5M8 21v-5H3m13 5v-5h5"/></svg>',
 };
 
 let activeSegmentPopup = null;
@@ -841,9 +1008,11 @@ function closeSegmentPopup(owner = null) {
   activeSegmentPopup = null;
   popup.closed = true;
   clearTimeout(popup.timer); popup.timer = null;
+  if (popup.resizeObserver) { popup.resizeObserver.disconnect(); popup.resizeObserver = null; }
   popup.el.remove();
   window.removeEventListener("keydown", popup.onKey, true);
   window.removeEventListener("resize", popup.onResize);
+  document.removeEventListener("fullscreenchange", popup.onFullscreenChange);
   try { popup.video.pause(); } catch (_) {}
   if (popup.jobId) {
     const url = "/ps/video/segments/jobs/" + encodeURIComponent(popup.jobId) + "/cancel";
@@ -857,12 +1026,17 @@ function openSegmentPopup(anchor, item, onAdd, getLimit = () => AV_SLOTS, owner 
   const el = document.createElement("div");
   el.className = "kav-seg-pop"; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", t("Long video segmentation"));
   const header = document.createElement("div"); header.className = "kav-seg-hd";
+  const heading = document.createElement("div"); heading.className = "kav-seg-heading";
   const title = document.createElement("span"); title.className = "kav-seg-title"; title.textContent = t("Long video segmentation");
   const file = document.createElement("span"); file.className = "kav-seg-file"; title.title = item.filename; file.textContent = item.filename;
+  heading.append(title, file);
   const close = document.createElement("button"); close.type = "button"; close.className = "kav-seg-close";
-  close.setAttribute("aria-label", t("Close")); close.innerHTML = SEG_ICONS.close;
-  header.append(title, file, close);
+  close.setAttribute("aria-label", t("Close")); close.title = t("Close"); close.innerHTML = SEG_ICONS.close;
+  header.append(heading, close);
   const scroll = document.createElement("div"); scroll.className = "kav-seg-scroll";
+  const previewBox = document.createElement("div"); previewBox.className = "kav-seg-preview";
+  const controls = document.createElement("div"); controls.className = "kav-seg-controls";
+  const results = document.createElement("div"); results.className = "kav-seg-results";
   const tabs = document.createElement("div"); tabs.className = "kav-seg-tabs";
   const modeButtons = {};
   for (const [value, label] of [["duration", t("By duration")], ["shot", t("By shot")]]) {
@@ -886,6 +1060,7 @@ function openSegmentPopup(anchor, item, onAdd, getLimit = () => AV_SLOTS, owner 
   for (const [value, label] of [["fast", t("Fast frame difference")], ["transnet", t("AI model (TransNetV2)")], ["omnishotcut", t("OmniShotCut high precision")]]) {
     const option = document.createElement("option"); option.value = value; option.textContent = label; engine.appendChild(option);
   }
+  engine.value = "transnet";
   const threshold = field(shotFields, t("Shot sensitivity"), document.createElement("input"));
   threshold.type = "number"; threshold.min = "0.05"; threshold.max = "0.8"; threshold.step = "0.01"; threshold.value = "0.22";
   const minSeconds = field(shotFields, t("Minimum shot seconds"), document.createElement("input"));
@@ -918,14 +1093,45 @@ function openSegmentPopup(anchor, item, onAdd, getLimit = () => AV_SLOTS, owner 
   };
   threshold.oninput = () => { engineThresholds[activeEngine] = threshold.value; };
   engine.onchange = syncShotEngine;
-  form.append(durationFields, shotFields, analyze, cancel);
+  const actions = document.createElement("div"); actions.className = "kav-seg-actions";
+  actions.append(analyze, cancel);
+  form.append(durationFields, shotFields, actions);
+  const player = document.createElement("div"); player.className = "kav-seg-player";
   const video = document.createElement("video"); video.className = "kav-seg-video"; video.src = mediaSourceUrl(item);
-  video.preload = "metadata"; video.muted = true; video.playsInline = true; video.controls = true;
+  video.preload = "metadata"; video.muted = true; video.volume = 1; video.playsInline = true; video.controls = false;
+  const playerControls = document.createElement("div"); playerControls.className = "kav-seg-player-controls";
+  const seek = document.createElement("div"); seek.className = "kav-seg-seek";
+  const seekRail = document.createElement("div"); seekRail.className = "kav-seg-seek-rail";
+  const seekBuffer = document.createElement("div"); seekBuffer.className = "kav-seg-seek-buffer";
+  const seekProgress = document.createElement("div"); seekProgress.className = "kav-seg-seek-progress";
+  seekRail.append(seekBuffer, seekProgress);
+  const seekInput = document.createElement("input"); seekInput.type = "range"; seekInput.min = "0"; seekInput.max = "1000"; seekInput.step = "1"; seekInput.value = "0";
+  seekInput.setAttribute("aria-label", t("Seek")); seek.append(seekRail, seekInput);
+  const playerRow = document.createElement("div"); playerRow.className = "kav-seg-player-row";
+  const playerButton = (icon, label) => {
+    const button = document.createElement("button"); button.type = "button"; button.className = "kav-seg-player-btn";
+    button.innerHTML = icon; button.title = label; button.setAttribute("aria-label", label); return button;
+  };
+  const play = playerButton(SEG_ICONS.play, t("Play")); play.dataset.state = "paused"; play.classList.add("kav-seg-play");
+  const prevFrame = playerButton(SEG_ICONS.prevFrame, t("Previous frame")); prevFrame.classList.add("kav-seg-prev-frame");
+  const nextFrame = playerButton(SEG_ICONS.nextFrame, t("Next frame")); nextFrame.classList.add("kav-seg-next-frame");
+  const previewTime = document.createElement("span"); previewTime.className = "kav-seg-player-time"; previewTime.textContent = "0:00.0 / 0:00.0";
+  const playerSpacer = document.createElement("span"); playerSpacer.className = "kav-seg-player-spacer";
+  const mute = playerButton(SEG_ICONS.muted, t("Unmute")); mute.classList.add("kav-seg-mute");
+  const volume = document.createElement("input"); volume.type = "range"; volume.className = "kav-seg-volume";
+  volume.min = "0"; volume.max = "1"; volume.step = "0.01"; volume.value = "1"; volume.setAttribute("aria-label", t("Volume"));
+  const speed = document.createElement("select"); speed.className = "kav-seg-speed"; speed.setAttribute("aria-label", t("Playback speed"));
+  for (const value of [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]) {
+    const option = document.createElement("option"); option.value = String(value); option.textContent = value + "×"; speed.appendChild(option);
+  }
+  speed.value = "1";
+  const fullscreen = playerButton(SEG_ICONS.fullscreen, t("Fullscreen")); fullscreen.classList.add("kav-seg-fullscreen");
+  playerRow.append(play, prevFrame, nextFrame, previewTime, playerSpacer, mute, volume, speed, fullscreen);
+  playerControls.append(seek, playerRow); player.append(video, playerControls); previewBox.appendChild(player);
   const previewBar = document.createElement("div"); previewBar.className = "kav-seg-previewbar";
-  const previewTime = document.createElement("span"); previewTime.className = "kav-seg-time"; previewTime.textContent = "0:00.0 / 0:00.0";
   const split = document.createElement("button"); split.type = "button"; split.className = "kd-btn"; split.innerHTML = SEG_ICONS.cut;
   split.appendChild(document.createTextNode(t("Split at playhead"))); split.disabled = true;
-  previewBar.append(previewTime, split);
+  previewBar.append(split);
   const progressWrap = document.createElement("div"); progressWrap.className = "kav-seg-progress";
   const progress = document.createElement("progress"); progress.max = 100; progress.value = 0;
   const percent = document.createElement("span"); percent.className = "kav-seg-time"; percent.textContent = "0%";
@@ -940,7 +1146,10 @@ function openSegmentPopup(anchor, item, onAdd, getLimit = () => AV_SLOTS, owner 
   listHead.append(listTitle, selectedCount);
   const list = document.createElement("div"); list.className = "kav-seg-list";
   const empty = document.createElement("div"); empty.className = "kav-seg-empty"; empty.textContent = t("No segments yet"); list.appendChild(empty);
-  scroll.append(tabs, form, engineHint, video, previewBar, progressWrap, message, timeline, listHead, list);
+  previewBox.append(previewBar, timeline);
+  controls.append(tabs, form, engineHint, progressWrap, message);
+  results.append(listHead, list);
+  scroll.append(previewBox, controls, results);
   const footer = document.createElement("div"); footer.className = "kav-seg-foot";
   const add = document.createElement("button"); add.type = "button"; add.className = "kd-btn kd-p"; add.innerHTML = SEG_ICONS.add;
   const segmentLimit = () => Math.max(1, Math.min(AV_ITEM_LIMIT, Number(getLimit()) || AV_SLOTS));
@@ -951,9 +1160,23 @@ function openSegmentPopup(anchor, item, onAdd, getLimit = () => AV_SLOTS, owner 
   footer.append(footCount, add, exportBtn);
   el.append(header, scroll, footer); document.body.appendChild(el);
   const popup = {
-    el, video, owner, closed: false, mode: "duration", segments: [], duration: 0,
+    el, video, owner, closed: false, mode: "shot", segments: [], duration: 0,
     jobId: null, jobKind: "", busy: false, timer: null, pollErrors: 0, selectedId: "", splitSeq: 0,
-    onKey: (e) => { if (e.key === "Escape") closeSegmentPopup(); },
+    onKey: (e) => {
+      if (e.key === "Escape") { closeSegmentPopup(); return; }
+      if (e.metaKey || e.ctrlKey || e.altKey || (e.target && e.target.closest && e.target.closest("input,select,textarea,button"))) return;
+      if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+      else if (e.code === "ArrowLeft" || e.code === "ArrowRight") {
+        e.preventDefault();
+        const direction = e.code === "ArrowLeft" ? -1 : 1;
+        if (e.shiftKey) stepFrame(direction);
+        else {
+          const duration = Number(video.duration) || popup.duration || 0;
+          video.currentTime = Math.max(0, Math.min(duration, Number(video.currentTime || 0) + direction * 5));
+        }
+      } else if (e.code === "KeyM") { e.preventDefault(); toggleMute(); }
+      else if (e.code === "KeyF") { e.preventDefault(); toggleFullscreen(); }
+    },
   };
   activeSegmentPopup = popup;
   const position = () => {
@@ -966,9 +1189,90 @@ function openSegmentPopup(anchor, item, onAdd, getLimit = () => AV_SLOTS, owner 
   position();
   window.addEventListener("keydown", popup.onKey, true);
   window.addEventListener("resize", popup.onResize);
-  close.onclick = closeSegmentPopup;
+  if (typeof ResizeObserver === "function") {
+    popup.resizeObserver = new ResizeObserver(() => {
+      if (activeSegmentPopup === popup && !popup.closed) position();
+    });
+    popup.resizeObserver.observe(el);
+  }
+  close.onpointerdown = (event) => event.stopPropagation();
+  close.onclick = (event) => { event.stopPropagation(); closeSegmentPopup(); };
 
   const isActive = () => activeSegmentPopup === popup && !popup.closed;
+  let seekValue = null, lastVolume = 1;
+  const setPlaying = (playing) => {
+    play.innerHTML = playing ? SEG_ICONS.pause : SEG_ICONS.play;
+    play.dataset.state = playing ? "playing" : "paused";
+    const label = playing ? t("Pause") : t("Play");
+    play.title = label; play.setAttribute("aria-label", label); play.setAttribute("aria-pressed", String(playing));
+  };
+  const togglePlay = () => {
+    if (video.paused) video.play().catch(() => {});
+    else video.pause();
+  };
+  const stepFrame = (direction) => {
+    video.pause();
+    const duration = Number(video.duration) || popup.duration || 0;
+    if (!duration) return;
+    video.currentTime = Math.max(0, Math.min(duration, Number(video.currentTime || 0) + direction / 30));
+  };
+  const updateVolume = () => {
+    const muted = video.muted || video.volume <= 0;
+    mute.innerHTML = muted ? SEG_ICONS.muted : SEG_ICONS.volume;
+    const label = muted ? t("Unmute") : t("Mute");
+    mute.title = label; mute.setAttribute("aria-label", label); mute.setAttribute("aria-pressed", String(muted));
+    volume.value = String(video.muted ? video.volume : video.volume);
+  };
+  const toggleMute = () => {
+    if (video.muted || video.volume <= 0) {
+      video.muted = false;
+      if (video.volume <= 0) video.volume = lastVolume || 1;
+    } else {
+      lastVolume = video.volume || 1; video.muted = true;
+    }
+    updateVolume();
+  };
+  const updateFullscreen = () => {
+    const active = document.fullscreenElement === player;
+    fullscreen.innerHTML = active ? SEG_ICONS.exitFullscreen : SEG_ICONS.fullscreen;
+    const label = active ? t("Exit fullscreen") : t("Fullscreen");
+    fullscreen.title = label; fullscreen.setAttribute("aria-label", label);
+  };
+  const toggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement === player) await document.exitFullscreen();
+      else if (player.requestFullscreen) await player.requestFullscreen();
+    } catch (_) {}
+  };
+  play.onclick = togglePlay;
+  video.onclick = togglePlay;
+  prevFrame.onclick = () => stepFrame(-1);
+  nextFrame.onclick = () => stepFrame(1);
+  mute.onclick = toggleMute;
+  volume.oninput = () => {
+    video.volume = Math.max(0, Math.min(1, Number(volume.value) || 0));
+    video.muted = video.volume <= 0;
+    if (video.volume > 0) lastVolume = video.volume;
+    updateVolume();
+  };
+  speed.onchange = () => { video.playbackRate = Number(speed.value) || 1; };
+  fullscreen.onclick = toggleFullscreen;
+  popup.onFullscreenChange = updateFullscreen;
+  document.addEventListener("fullscreenchange", popup.onFullscreenChange);
+  seekInput.oninput = () => {
+    const duration = Number(video.duration) || popup.duration || 0;
+    if (!duration) return;
+    seekValue = Math.max(0, Math.min(1, Number(seekInput.value) / 1000));
+    video.currentTime = seekValue * duration;
+    paintPreviewTime();
+  };
+  seekInput.onchange = () => { seekValue = null; paintPreviewTime(); };
+  video.addEventListener("seeked", () => { seekValue = null; paintPreviewTime(); });
+  video.addEventListener("play", () => setPlaying(true));
+  video.addEventListener("pause", () => setPlaying(false));
+  video.addEventListener("ended", () => setPlaying(false));
+  video.addEventListener("volumechange", updateVolume);
+  updateVolume();
   const setMessage = (text, error = false) => {
     if (!isActive()) return;
     message.textContent = text; message.classList.toggle("error", error);
@@ -1154,13 +1458,25 @@ function openSegmentPopup(anchor, item, onAdd, getLimit = () => AV_SLOTS, owner 
   const paintPreviewTime = () => {
     if (!isActive()) return;
     const current = Number(video.currentTime) || 0, duration = Number(video.duration) || popup.duration || 0;
-    previewTime.textContent = trimTime(current) + " / " + trimTime(duration);
+    const shown = seekValue == null ? current : seekValue * duration;
+    const ratio = duration ? Math.max(0, Math.min(1, shown / duration)) : 0;
+    previewTime.textContent = trimTime(shown) + " / " + trimTime(duration);
+    if (seekValue == null) seekInput.value = String(Math.round(ratio * 1000));
+    seekProgress.style.width = (ratio * 100) + "%";
+    seekInput.setAttribute("aria-valuetext", trimTime(shown) + " / " + trimTime(duration));
+    try {
+      const buffered = video.buffered;
+      const end = buffered && buffered.length ? Number(buffered.end(buffered.length - 1)) : 0;
+      seekBuffer.style.width = (duration ? Math.max(0, Math.min(1, end / duration)) * 100 : 0) + "%";
+    } catch (_) { seekBuffer.style.width = "0%"; }
   };
   video.addEventListener("loadedmetadata", () => {
     const duration = Number(video.duration);
     if (!popup.duration && Number.isFinite(duration) && duration > 0) popup.duration = duration;
     paintPreviewTime();
   });
+  video.addEventListener("durationchange", paintPreviewTime);
+  video.addEventListener("progress", paintPreviewTime);
   video.addEventListener("timeupdate", paintPreviewTime);
   video.addEventListener("error", () => setMessage(t("Video preview unavailable; analysis is still available"), true));
 
@@ -1246,6 +1562,7 @@ function openSegmentPopup(anchor, item, onAdd, getLimit = () => AV_SLOTS, owner 
 
 let activeTrimPopup = null, trimHideTimer = null;
 function closeTrimPopup(owner = null) {
+  closeAudioPopup();
   clearTimeout(trimHideTimer); trimHideTimer = null;
   if (!activeTrimPopup || (owner && activeTrimPopup.owner !== owner)) return;
   const popup = activeTrimPopup; activeTrimPopup = null;
@@ -1422,6 +1739,178 @@ function showVideoTrim(anchor, item, onChange, onSegments, onLimit, owner = null
     }
   };
   if (video.readyState >= 1) video.dispatchEvent(new Event("loadedmetadata"));
+}
+
+let activeAudioPopup = null, audioHideTimer = null;
+
+function closeAudioPopup() {
+  clearTimeout(audioHideTimer); audioHideTimer = null;
+  const popup = activeAudioPopup;
+  if (!popup) return;
+  activeAudioPopup = null;
+  popup.closed = true;
+  window.removeEventListener("scroll", popup.onScroll, true);
+  window.removeEventListener("keydown", popup.onKey, true);
+  popup.el.remove();
+  try { popup.audio.pause(); } catch (_) {}
+}
+
+function attachAudioTrim(cell, getItem, onChange, isSelectMode) {
+  cell.addEventListener("mouseenter", () => {
+    if (isSelectMode && isSelectMode()) { closeAudioPopup(); return; }
+    clearTimeout(audioHideTimer);
+    showAudioTrim(cell, getItem(), onChange);
+  });
+  cell.addEventListener("mouseleave", () => {
+    clearTimeout(audioHideTimer);
+    audioHideTimer = setTimeout(closeAudioPopup, 180);
+  });
+}
+
+function showAudioTrim(anchor, item, onChange) {
+  closeSegmentPopup();
+  closeTrimPopup();
+  const el = document.createElement("div"); el.className = "kav-audio-pop";
+  const name = document.createElement("div"); name.className = "kav-audio-name"; name.textContent = item.filename; name.title = item.filename;
+  const audio = document.createElement("audio"); audio.src = mediaSourceUrl(item); audio.preload = "metadata"; audio.playsInline = true; audio.hidden = true;
+  const bar = document.createElement("div"); bar.className = "kav-audio-bar";
+  const play = document.createElement("button"); play.type = "button"; play.className = "kav-audio-play"; play.dataset.state = "paused";
+  play.setAttribute("aria-label", t("Play"));
+  const playIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
+  const pauseIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zM14 5h4v14h-4z"/></svg>';
+  play.innerHTML = playIcon;
+  const time = document.createElement("span"); time.className = "kav-audio-time"; time.textContent = "0:00.0 / 0:00.0";
+  bar.append(play, time);
+  const track = document.createElement("div"); track.className = "kav-audio-track";
+  const wave = document.createElement("img"); wave.className = "kav-audio-wave"; wave.src = waveUrl(item, 720); wave.alt = "";
+  const left = document.createElement("div"); left.className = "kav-audio-out";
+  const right = document.createElement("div"); right.className = "kav-audio-out";
+  const range = document.createElement("div"); range.className = "kav-audio-range";
+  const handleL = document.createElement("div"); handleL.className = "kav-audio-handle"; handleL.dataset.handle = "start";
+  const handleR = document.createElement("div"); handleR.className = "kav-audio-handle"; handleR.dataset.handle = "end";
+  track.append(wave, left, right, range, handleL, handleR);
+  const hint = document.createElement("div"); hint.className = "kav-audio-hint";
+  hint.textContent = t("Drag on the waveform to select a time range");
+  el.append(name, bar, track, hint, audio); document.body.appendChild(el);
+
+  let duration = 0, start = Number(item.trim_start) || 0, end = item.trim_end == null ? null : Number(item.trim_end);
+  let drag = null;
+  const popup = {
+    el, audio, closed: false,
+    onScroll: () => closeAudioPopup(),
+    onKey: (event) => { if (event.key === "Escape") closeAudioPopup(); },
+  };
+  activeAudioPopup = popup;
+  const rect = anchor.getBoundingClientRect();
+  const pw = el.offsetWidth, ph = el.offsetHeight;
+  el.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - pw - 8)) + "px";
+  el.style.top = Math.max(8, Math.min(rect.bottom + 8, window.innerHeight - ph - 8)) + "px";
+  window.addEventListener("scroll", popup.onScroll, true);
+  window.addEventListener("keydown", popup.onKey, true);
+  el.onmouseenter = () => clearTimeout(audioHideTimer);
+  el.onmouseleave = () => { clearTimeout(audioHideTimer); audioHideTimer = setTimeout(closeAudioPopup, 180); };
+
+  const setPlaying = (playing) => {
+    play.innerHTML = playing ? pauseIcon : playIcon;
+    play.classList.toggle("is-playing", playing);
+    play.dataset.state = playing ? "playing" : "paused";
+    const label = playing ? t("Pause") : t("Play");
+    play.title = label; play.setAttribute("aria-label", label); play.setAttribute("aria-pressed", String(playing));
+  };
+  const paintTime = () => {
+    const current = Number(audio.currentTime) || 0;
+    time.textContent = trimTime(current) + " / " + trimTime(duration || current);
+  };
+  const paint = () => {
+    if (!duration) return;
+    const a = Math.max(0, Math.min(start, duration)) / duration * 100;
+    const b = Math.max(0, Math.min(end == null ? duration : end, duration)) / duration * 100;
+    left.style.left = "0%"; left.style.width = a + "%";
+    right.style.left = b + "%"; right.style.right = "0%";
+    range.style.left = a + "%"; range.style.width = Math.max(0, b - a) + "%";
+    handleL.style.left = "calc(" + a + "% - 3px)";
+    handleR.style.left = "calc(" + b + "% - 3px)";
+    paintTime();
+  };
+  const seek = (value) => { try { audio.currentTime = Math.max(0, Math.min(value, duration || value)); } catch (_) {} };
+  const commit = (a, b) => {
+    let s = Math.max(0, Math.min(a, b)), e = Math.max(a, b);
+    if (e - s < 0.1) return;
+    if (e >= duration - 0.05) e = null;
+    start = s; end = e; paint();
+    onChange({ trim_start: start, trim_end: end });
+  };
+  const at = (event) => {
+    const r = track.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (event.clientX - r.left) / Math.max(1, r.width))) * duration;
+  };
+  const down = (event) => {
+    if (!duration || event.button !== 0) return;
+    event.preventDefault();
+    const handle = event.target.dataset && event.target.dataset.handle;
+    const kind = handle || (event.target === range ? "move" : "new");
+    drag = kind === "move"
+      ? { kind, moved: false, pointerId: event.pointerId, anchor: at(event), start, end: end == null ? duration : end }
+      : { kind, moved: false, pointerId: event.pointerId, anchor: kind === "new" ? at(event) : null };
+    try { track.setPointerCapture(event.pointerId); } catch (_) {}
+    audio.pause(); setPlaying(false);
+  };
+  const applyDrag = (value) => {
+    if (drag.kind === "new") {
+      start = Math.min(drag.anchor, value); end = Math.max(drag.anchor, value);
+    } else if (drag.kind === "move") {
+      const length = Math.min(duration, Math.max(0.1, drag.end - drag.start));
+      const shifted = Math.max(0, Math.min(drag.start + value - drag.anchor, duration - length));
+      start = shifted; end = shifted + length;
+    } else if (drag.kind === "start") start = Math.min(value, (end == null ? duration : end) - 0.1);
+    else end = Math.max(value, start + 0.1);
+  };
+  const move = (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    drag.moved = true; applyDrag(at(event)); paint(); seek(at(event));
+  };
+  const up = (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const current = drag, value = at(event);
+    applyDrag(value); drag = null;
+    try { track.releasePointerCapture(event.pointerId); } catch (_) {}
+    if (!current.moved) {
+      if (current.kind === "new") seek(value);
+      return;
+    }
+    commit(start, end == null ? duration : end);
+  };
+  track.addEventListener("pointerdown", down);
+  track.addEventListener("pointermove", move);
+  track.addEventListener("pointerup", up);
+  track.addEventListener("pointercancel", (event) => { if (drag && event.pointerId === drag.pointerId) drag = null; });
+  audio.addEventListener("loadedmetadata", () => {
+    duration = Number(audio.duration);
+    if (!Number.isFinite(duration) || duration <= 0) { duration = 0; hint.textContent = t("Audio preview unavailable"); return; }
+    const correctedStart = Math.min(start, Math.max(0, duration - 0.1));
+    let correctedEnd = end == null ? null : Math.min(end, duration);
+    if (correctedEnd != null && correctedEnd <= correctedStart) correctedEnd = null;
+    if (correctedEnd != null && correctedEnd >= duration - 0.05) correctedEnd = null;
+    const changed = correctedStart !== start || correctedEnd !== end;
+    start = correctedStart; end = correctedEnd; seek(start); paint();
+    if (changed) onChange({ ...item, trim_start: start, trim_end: end });
+  });
+  audio.addEventListener("timeupdate", () => {
+    paintTime();
+    if (end != null && audio.currentTime >= end) seek(start);
+  });
+  audio.addEventListener("play", () => setPlaying(true));
+  audio.addEventListener("pause", () => setPlaying(false));
+  audio.addEventListener("ended", () => setPlaying(false));
+  audio.addEventListener("error", () => { if (activeAudioPopup === popup) hint.textContent = t("Audio preview unavailable"); });
+  play.onclick = (event) => {
+    event.stopPropagation();
+    if (audio.paused) {
+      if (end != null && (audio.currentTime < start || audio.currentTime >= end)) seek(start);
+      audio.play().catch(() => setPlaying(false));
+    } else audio.pause();
+  };
+  paint();
 }
 
 const AV_SETS_API = "/ps/av-sets";
@@ -1674,7 +2163,10 @@ function build(node) {
         mutate((st) => {
           for (const index of indices) {
             const item = (slot === "video" ? st.videos : st.audios)[index];
-            if (item && !st[pkey].includes(item.id)) st[pkey].push(item.id);
+            if (!item) continue;
+            const at = st[pkey].indexOf(item.id);
+            if (at >= 0) st[pkey].splice(at, 1);
+            else st[pkey].push(item.id);
           }
         });
       },
@@ -1724,26 +2216,14 @@ function build(node) {
       list.querySelectorAll(".kav-item").forEach((el) => { el.style.opacity = ""; el.classList.remove("drag-over"); });
     });
   }
-  const frames = document.createElement("div"); frames.className = "kav-frames";
-  const frameFields = {};
-  [["start_frame", 0, 100000], ["max_frames", 1, 128], ["frame_step", 1, 60], ["max_side", 0, 2048]].forEach(([key, min, max]) => {
-    const label = document.createElement("label");
-    const names = { start_frame: t("Start frame"), max_frames: t("Max frames"), frame_step: t("Frame step"), max_side: t("Max side") };
-    label.textContent = names[key];
-    const input = document.createElement("input"); input.type = "number"; input.min = min; input.max = max;
-    input.onchange = () => mutate((st) => { st.frame_options[key] = intValue(input.value, st.frame_options[key], min, max); });
-    label.appendChild(input); frames.appendChild(label); frameFields[key] = input;
-  });
-  body.appendChild(frames);
   const foot = document.createElement("div"); foot.className = "kav-foot";
-  const status = document.createElement("span"); status.className = "kav-meta";
   const run = document.createElement("button"); run.type = "button"; run.className = "kd-btn kd-p kav-run"; run.textContent = t("Run");
-  foot.append(setsBtn, status, run); card.append(top, body, foot);
+  foot.append(setsBtn, run); card.append(top, body, foot);
   node.addDOMWidget("kedou_av", "div", card, { getMinHeight: () => 260, hideOnZoom: false, serialize: false });
   const domW = node.widgets.find((w) => w.name === "kedou_av");
   if (domW) { domW.serialize = false; if (domW.options) domW.options.serialize = false; }
   try { node.setSize([Math.max(Number(node.size && node.size[0]) || 0, 460), 300]); } catch (_) {}
-  const ui = { card, body, top, topCount, setsBtn, videoMode, framesMode, selectCb, batchCb, videoAudioCb, sections, frames, frameFields, status, run };
+  const ui = { card, body, top, topCount, setsBtn, videoMode, framesMode, selectCb, batchCb, videoAudioCb, sections, run };
   node.__kdAVUI = ui;
   ui.render = render;
 
@@ -1755,15 +2235,10 @@ function build(node) {
     if (st.legacy_pairs) { st.legacy_pairs = false; delete st.pairs; }
     fn(st); writeState(node, st); render();
   }
-  function addItems(slot, items, replace = false) {
+  function addItems(slot, items, limit = readState(node).batch ? AV_ITEM_LIMIT : AV_SLOTS) {
     mutate((st) => {
       const key = slot === "video" ? "videos" : "audios";
       const pkey = slot === "video" ? "picked_videos" : "picked_audios";
-      const limit = readState(node).batch ? AV_ITEM_LIMIT : AV_SLOTS;
-      if (replace) {
-        st[key] = [];
-        st[pkey] = [];
-      }
       const seen = new Set(st[key].map((x) => x.id));
       for (const item of items) {
         if (st[key].length >= limit) break;
@@ -1774,7 +2249,6 @@ function build(node) {
       st[pkey] = st[pkey].filter((id) => liveIds.has(id));
     });
     const st = readState(node);
-    const limit = st.batch ? AV_ITEM_LIMIT : AV_SLOTS;
     if ((slot === "video" ? st.videos : st.audios).length >= limit) kdToast(t("Up to {n} items", { n: limit }));
   }
   function updateItem(slot, id, patch, repaint = true) {
@@ -1804,7 +2278,7 @@ function build(node) {
   }
   for (const slot of ["video", "audio"]) {
     const s = sections[slot];
-    s.choose.onclick = () => { if (!node.__kdAVRun) openLibrary(slot, (items) => addItems(slot, items, true)); };
+    s.choose.onclick = () => { if (!node.__kdAVRun) openLibrary(slot, (items) => addItems(slot, items)); };
     s.upload.onclick = () => { if (!node.__kdAVRun) s.file.click(); };
     s.file.onchange = async () => {
       const files = [...(s.file.files || [])]; s.file.value = "";
@@ -1826,7 +2300,7 @@ function build(node) {
         }
         if (selectionVersion !== version || !nodeOnCanvas(node)) {
           if (uploaded.length) kdToast(t("Selection changed; upload was not applied"), true);
-        } else if (uploaded.length) addItems(slot, uploaded, true);
+        } else if (uploaded.length) addItems(slot, uploaded, AV_ITEM_LIMIT);
         if (failed.length) kdToast(t("Upload failed: {names}", { names: failed.join(", ") }), true);
       } finally { s.upload.disabled = false; }
     };
@@ -1846,7 +2320,7 @@ function build(node) {
   sections.audio.same.onclick = () => {
     const st = readState(node), vids = effectiveList(st, "video");
     if (!vids.length) { kdToast(t("Choose at least one reference video"), true); return; }
-    addItems("audio", vids.map((v) => ({ ...v, kind: "video", extract_audio: true })), true);
+    addItems("audio", vids.map((v) => ({ ...v, kind: "video", extract_audio: true })));
   };
   videoMode.onclick = () => mutate((st) => { st.output_mode = "video"; });
   framesMode.onclick = () => mutate((st) => { st.output_mode = "frames"; });
@@ -1869,13 +2343,12 @@ function build(node) {
     closeAvSetsMenu(node);
     closeSegmentPopup(node);
     closeTrimPopup(node);
+    closeAudioPopup();
     const st = readState(node);
     videoMode.classList.toggle("on", st.output_mode === "video");
     framesMode.classList.toggle("on", st.output_mode === "frames");
-    frames.classList.toggle("on", st.output_mode === "frames");
     selectCb.checked = st.select; batchCb.checked = st.batch; videoAudioCb.checked = st.video_audio;
     topCount.textContent = String(Math.max(st.videos.length, st.audios.length));
-    for (const key of Object.keys(frameFields)) frameFields[key].value = st.frame_options[key];
     for (const slot of ["video", "audio"]) {
       const s = sections[slot], list = st[slot === "video" ? "videos" : "audios"];
       const picked = slot === "video" ? st.picked_videos : st.picked_audios;
@@ -1891,7 +2364,9 @@ function build(node) {
       list.forEach((item, i) => {
         const cell = document.createElement("div");
         cell.className = "kav-item" + (st.select ? (picked.includes(item.id) ? " on" : " off") : "");
-        const img = document.createElement("img"); img.src = previewUrl(item);
+        const img = document.createElement("img");
+        img.className = item.kind === "audio" ? "kav-audio-thumb" : "kav-video-thumb";
+        img.src = previewUrl(item);
         img.onerror = () => { img.style.visibility = "hidden"; };
         const pickOrder = new Map(picked.map((id, index) => [id, index + 1]));
         const no = document.createElement("span"); no.className = "kav-item-no";
@@ -1900,8 +2375,14 @@ function build(node) {
         const del = document.createElement("button"); del.type = "button"; del.className = "kav-item-del"; del.textContent = "×";
         del.onclick = (e) => { e.stopPropagation(); removeItem(slot, item.id); };
         cell.append(img, no, name, del);
-        if (item.kind === "video") {
-          const key = slot === "video" ? "videos" : "audios";
+        if (slot === "audio") {
+          const key = "audios";
+          attachAudioTrim(cell,
+            () => findItemBySelector(readState(node)[key], item.id) || item,
+            (patch) => updateItem(slot, item.id, patch, false),
+            () => readState(node).select);
+        } else if (item.kind === "video") {
+          const key = "videos";
           attachVideoTrim(cell,
             () => findItemBySelector(readState(node)[key], item.id) || item,
             (patch) => updateItem(slot, item.id, patch, false),
@@ -1925,12 +2406,8 @@ function build(node) {
       s.same.hidden = slot !== "audio" || !effectiveList(st, "video").length;
     }
     const count = pairCount(st);
-    run.textContent = st.batch ? t("Run {n}", { n: Math.max(1, count) }) : t("Run");
-    run.disabled = st.output_mode === "frames" ? !effectiveList(st, "video").length : !count;
-    const total = Math.max(effectiveList(st, "video").length, effectiveList(st, "audio").length);
-    status.textContent = st.batch ? t("Batch mode: {n} segments in total", { n: count })
-      : total > AV_SLOTS ? t("Normal mode only outputs the first 8 groups; enable Batch for more")
-      : t("Normal mode: output paired videos and audio at the same time");
+    run.textContent = st.batch ? t("Run {n}", { n: count }) : t("Run");
+    run.disabled = !count || (st.output_mode === "frames" && !effectiveList(st, "video").length);
     syncOutputs(node, st);
   }
 
@@ -1938,28 +2415,73 @@ function build(node) {
   const onCfg = node.onConfigure;
   node.onConfigure = function () {
     const r = typeof onCfg === "function" ? onCfg.apply(this, arguments) : undefined;
+    const configuredState = readState(node);
+    node.__kdAVGrowOnly = true;
     const token = (node.__kdAVCfgToken = (node.__kdAVCfgToken || 0) + 1);
-    let tries = 0;
+    let tries = 0, stableTicks = 0;
     const settle = () => {
       if (node.__kdAVCfgToken !== token) return;
       if (app.configuringGraph) {
+        stableTicks = 0;
         if (tries++ < 200) setTimeout(settle, 50);
         return;
       }
-      syncOutputs(node, readState(node));
+      if (stableTicks++ < 3) { setTimeout(settle, 50); return; }
+      node.__kdAVGrowOnly = false;
+      node.__kdAVJustConfigured = Date.now();
+      try {
+        const settledState = readState(node);
+        const restoreState = configuredState.port_order && configuredState.port_order.length
+          ? { ...settledState, port_order: configuredState.port_order }
+          : settledState;
+        restoreConfiguredOutputs(node, restoreState);
+        render();
+        syncOutputs(node, settledState);
+      } catch (error) {
+        node.__kdAVRestoreError = String(error && error.stack || error);
+        console.error("[kedou] AV 工作流端口恢复失败", error);
+      }
     };
     setTimeout(settle, 0);
     return r;
   };
   const onConn = node.onConnectionsChange;
   const onConnectOutput = node.onConnectOutput;
+  const baseFindOutputSlot = node.findOutputSlot;
+  if (typeof baseFindOutputSlot === "function") {
+    node.findOutputSlot = function (name) {
+      let index = baseFindOutputSlot.call(this, name);
+      if (index < 0 && typeof name === "string" && /^(video|frames|video_audio|audio)_\d+$/.test(name)) {
+        syncOutputs(this, readState(this));
+        index = baseFindOutputSlot.call(this, name);
+      }
+      return index;
+    };
+  }
+  const baseConnect = node.connect;
+  if (typeof baseConnect === "function") {
+    node.connect = function (slot, ...args) {
+      if (typeof slot === "string" && /^(video|frames|video_audio|audio)_\d+$/.test(slot) &&
+          !this.outputs.some((port) => (port.__kdAVKey || port.name) === slot)) {
+        syncOutputs(this, readState(this));
+      }
+      return baseConnect.call(this, slot, ...args);
+    };
+  }
   node.onConnectOutput = function (slot) {
-    const index = Number(slot);
-    const port = Number.isInteger(index) && this.outputs ? this.outputs[index] : null;
+    let index = Number(slot);
+    if (!Number.isInteger(index)) {
+      index = this.outputs ? this.outputs.findIndex((port) => (port.__kdAVKey || port.name) === slot) : -1;
+    }
+    let port = index >= 0 && this.outputs ? this.outputs[index] : null;
+    if (!port && typeof slot === "string" && /^(video|frames|video_audio|audio)_\d+$/.test(slot)) {
+      syncOutputs(this, readState(this));
+      index = this.outputs.findIndex((item) => (item.__kdAVKey || item.name) === slot);
+      port = index >= 0 ? this.outputs[index] : null;
+    }
     if (!port) return false;
     const key = legacyOutputKey(port, index);
-    const layout = outputLayout(readState(this));
-    if (!(layout.length ? layout.includes(key) : /^(video|frames|audio)_\d+$/.test(key))) return false;
+    if (!/^(video|frames|video_audio|audio)_\d+$/.test(key)) return false;
     queueOutputSync(this);
     return typeof onConnectOutput === "function" ? onConnectOutput.apply(this, arguments) : true;
   };
@@ -1973,6 +2495,7 @@ function build(node) {
     closeAvSetsMenu(node);
     closeSegmentPopup(node);
     closeTrimPopup(node);
+    closeAudioPopup();
     if (node.__kdAVRun) node.__kdAVRun.cancelled = true;
     if (node.__kdAVUnsub) { node.__kdAVUnsub(); node.__kdAVUnsub = null; }
     return typeof onRm === "function" ? onRm.apply(this, arguments) : undefined;
@@ -1988,7 +2511,7 @@ async function runAV(node) {
   const snapshot = readState(node);
   const vids = effectiveList(snapshot, "video"), audios = effectiveList(snapshot, "audio");
   const count = pairCount(snapshot);
-  if (!count) { kdToast(t("Choose at least one video or audio"), true); return; }
+  if (!count) return;
   if (snapshot.output_mode === "frames") {
     if (!vids.length) { kdToast(t("Choose at least one reference video"), true); return; }
     if (snapshot.batch) {
