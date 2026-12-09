@@ -208,6 +208,10 @@
 - 新增图像裁剪：`media.crop_image(name, sub, tab, x, y, width, height, target_name, target_sub)` + `POST /ps/media/crop`。裁剪框落在 **EXIF 摆正后的可见坐标系**（`_oriented_image` 用 `ImageOps.exif_transpose`），与 `image_size` 报告的宽高一致，竖拍图不会裁错位置；越界夹到图内，完全越界报错；输出默认 `<原名>_crop.<ext>`，重名自动加序号绝不覆盖；先写 `.kedou-crop-*` 临时文件再 `os.replace`。像素上限 `CROP_MAX_PIXELS`（64M），JPEG 按 `CROP_JPEG_QUALITY`（95）转 RGB 存。
   - ⚠️ `target_name` 含 `/` 或 `\` 一律拒绝：`_safe_upload_name` 会静默取 basename（不越界但语义误导，用户以为写到了别处），所以在它之前显式报错。`target_sub` 仍走 `_safe_subfolder` + `paths._under` 双重校验。
   - 实测：200x100 蓝底左上 50x40 红块 → 裁出 50x40 且 (0,0) 为红；越界 150,60,100x100 → 夹成 50x40；Orientation=6 竖拍图 `image_size` 报 100x200，红块转到右上角，裁 (70,0,30x20) 命中红色（JPEG 有损，255 落 254，断言用通道容差）。
+- 新增按镜头挑最佳关键帧：`media.pick_keyframes(path, segments, candidates)` + `POST /ps/video/keyframes`。每个镜头在窗口内取 `KEYFRAME_CANDIDATES`（8）个候选帧，按清晰度（拉普拉斯方差）与曝光（亮度偏离 128 的程度）打分，`0.7*清晰 + 0.3*曝光`，清晰度按本次候选峰值归一化。**只用 numpy，不引入模型** —— 引模型会带来权重下载、显存占用和离线失败，而这两项指标足够做预筛。候选点避开两端 `max(0.08s, 时长*12%)`，极短镜头退化成取中点。返回每镜头 `{index,start,end,time,score,sharpness,exposure,fallback}`，`time` 交给 `/ps/thumb?t=` 取图。
+  - ⚠️ **PyAV seek 大坑（修了两个函数）**：`container.seek(int(t*1000000), stream=stream, ...)` 传 `stream=` 时 PyAV 按**该流的时间基**解释第一个参数，而传进去的是微秒 —— 相当于要求跳到 1000000 ticks（30fps 约 65 秒），**实测任何时间都落到片尾同一帧**。必须用容器级 `container.seek(int(t*1000000), backward=True)`（不带 `stream=`）。
+  - `_make_video_thumb` 有同一个 bug，意味着 `7c4887a` 加的「封面按 `trim_start` 取该段第一帧」**实际是失效的**，同一源视频不同分段的封面一直相同 —— 本次一并修掉，并加了 `test_video_thumb_seek_returns_frame_at_requested_time`（8 秒 30fps、每帧亮度不同）守护；已验证回退修复后该测试会失败（四个时间点均值全为 39.0）。
+  - 实测镜头1 [0-4s] 前 2.5s 模糊 / 后 1.5s 清晰 → 选中 2.651s；镜头2 [4-8s] 前 2.5s 过曝 / 后 1.5s 正常 → 选中 6.651s，均正确避开坏帧。
 - 修复空节点开启视频自带音频时 `video_audio_*` 端口被连接校验拒绝的问题。
 - 音频悬浮预览与裁切：播放/暂停、波形拖选起止、边缘调整、选区整体平移；选择模式下关闭预览避免挡点选。
 - 端口连接校验改为只认当前实际存在的语义端口，第 3 个及后续按连线长出的口不再受素材数量限制；新增空/有素材 × 视频/帧 × 音轨 × 批次 × 选择的 32 组合矩阵回归。

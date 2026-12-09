@@ -489,6 +489,40 @@ def register(routes):
             return compat.web.json_response({"ok": False, "error": "分段服务异常：%s" % exc}, status=500)
         return compat.web.json_response({"ok": True, "job_id": job_id})
 
+    @routes.post("/ps/video/keyframes")
+    async def ps_video_keyframes(request):
+        """POST /ps/video/keyframes {name, subfolder, tab, segments:[{start,end}], candidates?}
+        -> {ok, count, keyframes:[{index,start,end,time,score,sharpness,exposure,fallback}]}
+
+        为每个镜头挑一张最佳关键帧，time 交给 /ps/thumb?t= 即可取图。
+        找不到文件 / 不是视频 = 404；参数非法 = 400。分析在后台线程池带超时跑。
+        """
+        body = await _json_object(request)
+        if body is None:
+            return compat.web.json_response({"ok": False, "error": "请求 JSON 无效或不是对象"}, status=400)
+        src, _used = media._resolve_media_file(body.get("name"), body.get("subfolder"),
+                                               body.get("tab") or "input")
+        if not src:
+            return compat.web.json_response({"ok": False, "error": "文件不存在，或不在输入/输出目录内"},
+                                            status=404)
+        if not src.lower().endswith(media.MEDIA_EXTS["video"]):
+            return compat.web.json_response({"ok": False, "error": "不是视频文件"}, status=404)
+        candidates = body.get("candidates", media.KEYFRAME_CANDIDATES)
+        cancel = threading.Event()
+        try:
+            result = await asyncio.get_running_loop().run_in_executor(
+                _thumb_pool, media.pick_keyframes, src, body.get("segments"),
+                candidates, cancel, _WAVEFORM_TIMEOUT)
+        except asyncio.CancelledError:
+            cancel.set()
+            raise
+        except Exception as exc:                           # noqa: BLE001
+            return compat.web.json_response({"ok": False, "error": "关键帧挑选失败：%s" % exc},
+                                            status=500)
+        if not result.get("ok"):
+            return compat.web.json_response(result, status=400)
+        return compat.web.json_response(result, headers={"Cache-Control": "no-cache"})
+
     @routes.post("/ps/video/segments/cache/clear")
     async def ps_video_segments_cache_clear(request):
         try:

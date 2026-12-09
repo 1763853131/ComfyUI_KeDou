@@ -1184,7 +1184,10 @@ def _make_video_thumb(src, base, w, fit="", mode="", seek_time=0.0):
         if _source_frame_memory(stream.width, stream.height) > AV_MEMORY_LIMIT:
             raise ValueError("视频源帧超过 AV 内存保护限制")
         if target > 0:
-            container.seek(int(target * 1000000), stream=stream, backward=True)
+            # 不能传 stream=：PyAV 会按该流的时间基解释第一个参数，而这里传的是微秒，
+            # 相当于要求跳到 1000000 ticks，30fps 视频里约 65 秒，实测任何时间都落到片尾。
+            # 容器级 seek 才用微秒时间轴。
+            container.seek(int(target * 1000000), backward=True)
         frame = None
         for candidate in container.decode(stream):
             if _source_frame_memory(candidate.width, candidate.height) > AV_MEMORY_LIMIT:
@@ -1231,6 +1234,169 @@ def _thumb_prune_old():
                 pass
     except OSError:
         pass
+
+
+# ---------------------------------------------------------------- 关键帧挑选
+# 每个镜头在窗口内取若干候选帧打分，取最高分者。打分只用 numpy，不引入任何模型：
+# 引模型会带来权重下载、显存占用和离线失败，而下面四项指标已足够做预筛。
+KEYFRAME_CANDIDATES = 8
+# 离镜头边界太近的帧是转场残影，直接排除；按镜头时长的比例算，短镜头不会一刀切掉。
+KEYFRAME_EDGE_RATIO = 0.12
+KEYFRAME_EDGE_MIN_SECONDS = 0.08
+KEYFRAME_ANALYSIS_WIDTH = 320
+KEYFRAME_LIMIT = 500
+
+
+def _frame_metrics(gray):
+    """一帧灰度图的三项客观指标：清晰度、曝光、亮度均值。"""
+    import numpy as np
+
+    arr = np.asarray(gray, dtype=np.float32)
+    if arr.size < 4:
+        return {"sharpness": 0.0, "exposure": 0.0, "mean": 0.0}
+    # 拉普拉斯方差：越高越清晰，运动模糊的帧会明显偏低。
+    center = arr[1:-1, 1:-1]
+    laplacian = (arr[:-2, 1:-1] + arr[2:, 1:-1] + arr[1:-1, :-2] + arr[1:-1, 2:]
+                 - 4.0 * center)
+    sharpness = float(laplacian.var())
+    mean = float(arr.mean())
+    # 曝光偏离中间亮度（128）越多越差；纯黑纯白都是坏帧。
+    exposure = 1.0 - min(1.0, abs(mean - 128.0) / 128.0)
+    return {"sharpness": sharpness, "exposure": exposure, "mean": mean}
+
+
+def _score_frame(metrics, sharpness_peak):
+    """把指标压成 0~1 的综合分。
+
+    清晰度按本次候选里的最大值归一化（不同镜头量纲不可比），曝光本身就是 0~1。
+    清晰度权重更高：模糊帧是硬伤，曝光偏差还能后期救。
+    """
+    if sharpness_peak <= 0:
+        sharp = 0.0
+    else:
+        sharp = min(1.0, metrics["sharpness"] / sharpness_peak)
+    return 0.7 * sharp + 0.3 * metrics["exposure"]
+
+
+def _candidate_times(start, end, count=KEYFRAME_CANDIDATES):
+    """镜头内均匀取候选时间点，避开两端边界。"""
+    span = max(0.0, end - start)
+    if span <= 0:
+        return []
+    edge = max(KEYFRAME_EDGE_MIN_SECONDS, span * KEYFRAME_EDGE_RATIO)
+    if span <= 2 * edge:
+        # 镜头太短：退化成取中点，总比拿边界帧强。
+        return [start + span / 2.0]
+    low, high = start + edge, end - edge
+    if count <= 1:
+        return [(low + high) / 2.0]
+    step = (high - low) / float(count - 1)
+    return [low + step * i for i in range(count)]
+
+
+def _decode_frame_gray(path, target_time, analysis_width=KEYFRAME_ANALYSIS_WIDTH):
+    """打开源、seek 到 target_time 之后解出第一帧，直接缩成小灰度图。
+
+    每个候选都重新开容器：同一个 container 反复 seek 时解码器状态不会重置，
+    第二次 seek 会从上次的解码位置继续，实测每次都拿到同一帧。
+    """
+    import av
+    import numpy as np
+
+    with av.open(path, mode="r") as container:
+        stream = next((s for s in container.streams if s.type == "video"), None)
+        if stream is None:
+            raise ValueError("没有视频流")
+        if _source_frame_memory(stream.width, stream.height) > AV_MEMORY_LIMIT:
+            raise ValueError("视频源帧超过 AV 内存保护限制")
+        # 不能传 stream=：PyAV 会按该流的时间基解释第一个参数，而传进去的是微秒，
+        # 相当于要求跳到 1000000 ticks（约 65 秒），实测任何时间都落到片尾。
+        # 容器级 seek 才用微秒时间轴。
+        container.seek(int(max(0.0, target_time) * 1000000), backward=True)
+        frame = None
+        for candidate in container.decode(stream):
+            if _source_frame_memory(candidate.width, candidate.height) > AV_MEMORY_LIMIT:
+                raise ValueError("视频源帧超过 AV 内存保护限制")
+            frame = candidate
+            stamp = getattr(candidate, "time", None)
+            if stamp is None and getattr(candidate, "pts", None) is not None:
+                stamp = float(candidate.pts * stream.time_base)
+            if stamp is None or float(stamp) + 1e-6 >= target_time:
+                break
+        if frame is None:
+            return None
+        scale = min(1.0, float(analysis_width) / float(max(1, frame.width)))
+        width = max(2, int(round(frame.width * scale)))
+        height = max(2, int(round(frame.height * scale)))
+        small = frame.reformat(width=width, height=height, format="gray")
+        return np.asarray(small.to_ndarray(), dtype=np.float32)
+
+
+def pick_keyframes(path, segments, candidates=KEYFRAME_CANDIDATES, cancel=None, timeout=None) -> dict:
+    """为每个镜头挑一张最佳关键帧。
+
+    segments 是 [{start, end}]（秒，相对源起点）。返回
+    {ok, count, keyframes:[{index, start, end, time, score, sharpness, exposure}]}，
+    time 是选中的帧相对源起点的时间，交给 /ps/thumb?t= 即可取图。
+    评分只用清晰度与曝光两项客观指标，是预筛而非审美判断。
+    """
+    import av
+
+    try:
+        candidates = int(candidates)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "候选帧数必须是整数"}
+    if candidates < 1 or candidates > 64:
+        return {"ok": False, "error": "候选帧数必须在 1 到 64 之间"}
+    if not isinstance(segments, list) or not segments:
+        return {"ok": False, "error": "至少需要一个镜头区间"}
+    if len(segments) > KEYFRAME_LIMIT:
+        return {"ok": False, "error": "镜头数超过 %d 上限" % KEYFRAME_LIMIT}
+
+    deadline = time.monotonic() + float(timeout) if timeout is not None else None
+    keyframes = []
+    try:
+        import av  # noqa: F401
+        for index, segment in enumerate(segments):
+            if cancel is not None and cancel.is_set():
+                raise RuntimeError("关键帧挑选已取消")
+            if deadline is not None and time.monotonic() > deadline:
+                raise TimeoutError("关键帧挑选超时")
+            if not isinstance(segment, dict):
+                return {"ok": False, "error": "第 %d 段必须是对象" % (index + 1)}
+            try:
+                start = float(segment["start"])
+                end = float(segment["end"])
+            except (KeyError, TypeError, ValueError):
+                return {"ok": False, "error": "第 %d 段缺少合法的 start/end" % (index + 1)}
+            if not math.isfinite(start) or not math.isfinite(end) or end <= start or start < 0:
+                return {"ok": False, "error": "第 %d 段区间非法" % (index + 1)}
+
+            best = None
+            scored = []
+            for moment in _candidate_times(start, end, candidates):
+                if cancel is not None and cancel.is_set():
+                    raise RuntimeError("关键帧挑选已取消")
+                gray = _decode_frame_gray(path, moment)
+                if gray is None:
+                    continue
+                scored.append((moment, _frame_metrics(gray)))
+            if not scored:
+                keyframes.append({"index": index, "start": start, "end": end,
+                                  "time": start + (end - start) / 2.0, "score": 0.0,
+                                  "sharpness": 0.0, "exposure": 0.0, "fallback": True})
+                continue
+            peak = max(metrics["sharpness"] for _moment, metrics in scored)
+            for moment, metrics in scored:
+                score = _score_frame(metrics, peak)
+                if best is None or score > best["score"]:
+                    best = {"index": index, "start": start, "end": end, "time": moment,
+                            "score": score, "sharpness": metrics["sharpness"],
+                            "exposure": metrics["exposure"], "fallback": False}
+            keyframes.append(best)
+    except Exception as exc:                            # noqa: BLE001
+        return {"ok": False, "error": "关键帧挑选失败：%s" % exc}
+    return {"ok": True, "count": len(keyframes), "keyframes": keyframes}
 
 
 # ---------------------------------------------------------------- 音频波形

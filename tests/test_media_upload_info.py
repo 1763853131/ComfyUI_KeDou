@@ -654,6 +654,175 @@ class MediaUploadInfoTests(unittest.IsolatedAsyncioTestCase):
             "/ps/thumb?filename=tiny.mp4&type=input&w=64&mode=raw")).status, 200)
         self.assertEqual(set(self.thumbs.iterdir()), cached)
 
+    def make_long_video(self):
+        """30fps、8 秒、每帧亮度不同：能真正验证按时间 seek 取到不同帧。"""
+        try:
+            import av
+            import numpy as np
+        except ImportError:
+            self.skipTest("av/numpy unavailable")
+        path = self.input / "long.mp4"
+        try:
+            with av.open(str(path), "w") as container:
+                stream = container.add_stream("libx264", rate=30)
+                stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+                for i in range(240):
+                    arr = np.full((48, 64, 3), 10 + (i % 200), dtype=np.uint8)
+                    for packet in stream.encode(av.VideoFrame.from_ndarray(arr, format="rgb24")):
+                        container.mux(packet)
+                for packet in stream.encode():
+                    container.mux(packet)
+        except Exception as exc:
+            self.skipTest("cannot encode long video fixture: %s" % exc)
+        return path
+
+    def make_shot_video(self):
+        """镜头1 [0-4s] 前 2.5s 模糊 / 后 1.5s 清晰；镜头2 [4-8s] 前 2.5s 过曝 / 后 1.5s 正常。"""
+        try:
+            import av
+            import numpy as np
+        except ImportError:
+            self.skipTest("av/numpy unavailable")
+        path = self.input / "shots.mp4"
+        try:
+            def checker():
+                arr = np.zeros((96, 128, 3), dtype=np.uint8)
+                for y in range(96):
+                    for x in range(128):
+                        arr[y, x] = 255 if ((x // 4 + y // 4) % 2) else 0
+                return arr
+
+            def blurred():
+                base = checker()
+                out = base.copy()
+                for y in range(0, 96, 8):
+                    for x in range(0, 128, 8):
+                        out[y:y + 8, x:x + 8] = base[y:y + 8, x:x + 8].mean(axis=(0, 1))
+                return out
+
+            with av.open(str(path), "w") as container:
+                stream = container.add_stream("libx264", rate=30)
+                stream.width, stream.height, stream.pix_fmt = 128, 96, "yuv420p"
+                frames = ([blurred()] * 75 + [checker()] * 45
+                          + [np.full((96, 128, 3), 250, dtype=np.uint8)] * 75 + [checker()] * 45)
+                for arr in frames:
+                    for packet in stream.encode(av.VideoFrame.from_ndarray(arr, format="rgb24")):
+                        container.mux(packet)
+                for packet in stream.encode():
+                    container.mux(packet)
+        except Exception as exc:
+            self.skipTest("cannot encode shot fixture: %s" % exc)
+        return path
+
+    def test_pick_keyframes_avoids_blurred_and_overexposed_frames(self):
+        try:
+            import av  # noqa: F401
+        except ImportError:
+            self.skipTest("av unavailable")
+        media = self.routes.media
+        source = self.make_shot_video()
+        result = media.pick_keyframes(str(source), [{"start": 0, "end": 4}, {"start": 4, "end": 8}])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["count"], 2)
+        first, second = result["keyframes"]
+        # 镜头1 模糊段是 0~2.5s，选中帧必须落在其后。
+        self.assertGreaterEqual(first["time"], 2.5, first)
+        # 镜头2 过曝段是 4~6.5s，选中帧必须落在其后。
+        self.assertGreaterEqual(second["time"], 6.5, second)
+        self.assertGreater(first["sharpness"], 0.0)
+        self.assertGreater(second["exposure"], 0.9)
+        self.assertFalse(first["fallback"])
+        self.assertFalse(second["fallback"])
+
+    def test_pick_keyframes_candidate_times_avoid_edges(self):
+        media = self.routes.media
+        times = media._candidate_times(0.0, 4.0)
+        self.assertEqual(len(times), media.KEYFRAME_CANDIDATES)
+        self.assertGreater(times[0], 0.0)
+        self.assertLess(times[-1], 4.0)
+        self.assertEqual(times, sorted(times))
+        # 极短镜头退化成取中点，不至于拿边界帧。
+        self.assertEqual(media._candidate_times(0.0, 0.1), [0.05])
+
+    def test_pick_keyframes_rejects_bad_requests(self):
+        media = self.routes.media
+        source = self.make_shot_video()
+        for segments in ([], [{"start": 1, "end": 1}], [{"start": 2, "end": 1}],
+                         [{"start": -1, "end": 2}], "bad", [{}],
+                         [{"start": "x", "end": 2}]):
+            with self.subTest(segments=segments):
+                result = media.pick_keyframes(str(source), segments)
+                self.assertFalse(result["ok"], result)
+                self.assertTrue(result["error"])
+        for candidates in (0, 99):
+            with self.subTest(candidates=candidates):
+                result = media.pick_keyframes(str(source), [{"start": 0, "end": 4}],
+                                              candidates=candidates)
+                self.assertFalse(result["ok"], result)
+
+    def test_pick_keyframes_stops_on_cancel(self):
+        try:
+            import av  # noqa: F401
+        except ImportError:
+            self.skipTest("av unavailable")
+        media = self.routes.media
+        source = self.make_shot_video()
+
+        class Cancelled:
+            def is_set(self):
+                return True
+
+        result = media.pick_keyframes(str(source), [{"start": 0, "end": 4}], cancel=Cancelled())
+        self.assertFalse(result["ok"])
+        self.assertIn("取消", result["error"])
+
+    def test_video_thumb_seek_returns_frame_at_requested_time(self):
+        """回归：seek 传 stream= 时 PyAV 按流时间基解释微秒值，会让任何时间都落到片尾。"""
+        try:
+            import av  # noqa: F401
+            import numpy as np
+        except ImportError:
+            self.skipTest("av/numpy unavailable")
+        media = self.routes.media
+        source = self.make_long_video()
+        means = []
+        for target in (0.5, 2.0, 4.0, 6.5):
+            base = str(self.thumbs / ("seek-%s" % target))
+            dst = media._make_video_thumb(str(source), base, 64, "", "raw", target)
+            with Image.open(dst) as im:
+                means.append(float(np.asarray(im.convert("L")).mean()))
+        # 四个时间点必须取到不同的帧；全部相同说明 seek 没生效。
+        self.assertGreater(len(set(round(value, 1) for value in means)), 2,
+                           "按时间取帧应得到不同画面，实际均值：%s" % means)
+
+    async def test_video_keyframes_route_picks_per_shot(self):
+        source = self.make_shot_video()
+        response = await self.upload(source.read_bytes(), "shots.mp4", "video/mp4", kind="video")
+        self.assertEqual(response.status, 200, await response.text())
+        data = await (await self.client.post("/ps/video/keyframes", json={
+            "name": "shots.mp4", "subfolder": "", "tab": "input",
+            "segments": [{"start": 0, "end": 4}, {"start": 4, "end": 8}]})).json()
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["count"], 2)
+        self.assertGreaterEqual(data["keyframes"][0]["time"], 2.5)
+        self.assertGreaterEqual(data["keyframes"][1]["time"], 6.5)
+
+    async def test_video_keyframes_route_rejects_bad_requests(self):
+        self.make_shot_video()
+        missing = await self.client.post("/ps/video/keyframes", json={
+            "name": "nope.mp4", "segments": [{"start": 0, "end": 1}]})
+        self.assertEqual(missing.status, 404)
+        not_video = await self.client.post("/ps/video/keyframes", json={
+            "name": "photo.png", "segments": [{"start": 0, "end": 1}]})
+        self.assertEqual(not_video.status, 404)
+        bad = await self.client.post("/ps/video/keyframes", json={
+            "name": "shots.mp4", "segments": [{"start": 2, "end": 1}]})
+        self.assertEqual(bad.status, 400)
+        self.assertFalse((await bad.json())["ok"])
+        invalid = await self.client.post("/ps/video/keyframes", data="{",
+                                         headers={"Content-Type": "application/json"})
+        self.assertEqual(invalid.status, 400)
+
     async def test_video_thumbnail_time_seek_and_cache_key(self):
         path = self.make_video()
         response = await self.upload(path.read_bytes(), "seek.mp4", "video/mp4", kind="video")
