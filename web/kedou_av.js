@@ -3,11 +3,14 @@
 import { app } from "../../scripts/app.js";
 import { t, initI18n, onLocaleChange, serverError } from "./i18n.js";
 import { ensureCss, thumbUrl, fetchLibrary, kdToast, nodeOnCanvas, settleQueueSubmission, kdGesture, hideMediaStateInput } from "./kedou_media.js";
+import { openSegPanel } from "./kedou_av_seg.js";
 
 const NODE_CLASS = "KedouAVLoader";
-const AV_SLOTS = 8;
-const AV_ITEM_LIMIT = 500;
-const AV_OUTPUT_SLOTS = 32;
+// 默认值与后端 av_state 保持一致；启动时会从 /ps/av/limits 拉取真实值覆盖，
+// 避免前后端常量各写一份而脱节。itemLimit 为 0 表示不限制条数。
+let AV_SLOTS = 16;
+let AV_ITEM_LIMIT = 0;
+let AV_OUTPUT_SLOTS = 64;
 const VID_EXTS = [".mp4", ".mov", ".webm", ".avi", ".mkv", ".m4v", ".ogv"];
 const AUD_EXTS = [".mp3", ".wav", ".ogg", ".m4a", ".flac", ".aac", ".opus"];
 const INFO_CACHE = new Map();
@@ -42,6 +45,19 @@ const AV_CSS = [
   "background:rgba(0,0,0,.65);color:#fff;cursor:pointer;font-size:13px;line-height:16px;}",
   ".kav-empty{grid-column:1/-1;font-size:11px;color:var(--descrip-text,#9a9aa6);padding:8px 4px;text-align:center;}",
   ".kav-foot{display:flex;align-items:center;gap:6px;padding:7px 8px;border-top:1px solid var(--border-color,#3a3a44);flex-shrink:0;}",
+  ".kav-fbtn{padding:4px 8px;line-height:1;}",
+  ".kav-fpop{position:fixed;z-index:60;width:246px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;",
+  "background:var(--interface-panel-surface,#20222a);border:1px solid var(--interface-stroke,#3a3a44);",
+  "border-radius:10px;box-shadow:0 10px 26px rgba(0,0,0,.38);}",
+  ".kav-fpop h4{margin:0 0 2px;font-size:12px;font-weight:650;color:var(--fg-color,#e7e7ea);}",
+  ".kav-fpop label{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:11px;",
+  "color:var(--descrip-text,#a8a8b3);}",
+  ".kav-fpop input{width:86px;padding:2px 6px;border-radius:6px;border:1px solid var(--border-color,#3a3a44);",
+  "background:var(--comfy-input-bg,#1a1c22);color:var(--fg-color,#e7e7ea);font:inherit;font-size:11px;text-align:right;}",
+  ".kav-fpop input:focus{outline:1px solid var(--p-primary-color,#4a7dff);outline-offset:0;}",
+  ".kav-fpop select{width:128px;padding:2px 4px;border-radius:6px;border:1px solid var(--border-color,#3a3a44);",
+  "background:var(--comfy-input-bg,#1a1c22);color:var(--fg-color,#e7e7ea);font:inherit;font-size:11px;}",
+  ".kav-fpop select:focus{outline:1px solid var(--p-primary-color,#4a7dff);outline-offset:0;}",
   ".kav-run{margin-left:auto;}",
   ".kav-lib-preview{width:100%;height:74px;object-fit:cover;border-radius:6px;background:#181820;}",
   ".kd-grid .kd-cell{min-width:0;padding:0;}",
@@ -227,6 +243,7 @@ function cleanItem(raw, slot) {
   const raw_end = raw.trim_end == null ? null : Number(raw.trim_end);
   const trim_end = raw_end != null && Number.isFinite(raw_end) && raw_end > trim_start ? raw_end : null;
   return { id, source_id, ...(segment_id ? { segment_id } : {}), filename, tab, kind, extract_audio, trim_start, trim_end,
+    ...(raw.precise === true ? { precise: true } : {}),
     ...(Number.isFinite(Number(raw.mtime)) ? { mtime: Number(raw.mtime) } : {}),
     ...(Number.isFinite(Number(raw.size)) ? { size: Number(raw.size) } : {}) };
 }
@@ -237,7 +254,7 @@ function cleanList(raw, slot) {
     const item = cleanItem(value, slot);
     if (!item || seen.has(item.id)) continue;
     seen.add(item.id); out.push(item);
-    if (out.length >= AV_ITEM_LIMIT) break;
+    if (AV_ITEM_LIMIT && out.length >= AV_ITEM_LIMIT) break;
   }
   return out;
 }
@@ -253,13 +270,31 @@ function findItemBySelector(list, selector) {
   return sourceMatches.length === 1 ? sourceMatches[0] : null;
 }
 
+// 帧参数默认值，与后端 av_state.DEFAULT_FRAME_OPTIONS 保持一致。
+// max_frames = 0 表示不限制，取满整个裁剪窗口（长片段由后端内存估算拦截，预算随可用内存走）。
+// 视频模型对帧数的硬要求：按模型族选，公式写在右边，不用记。
+const FRAME_ALIGN_CHOICES = [
+  ["", "No alignment"],
+  ["4n+1", "Wan / Hunyuan · 4n+1"],
+  ["6n+1", "Mochi · 6n+1"],
+  ["8n+1", "LTXV / Cosmos · 8n+1"],
+  ["17n+5", "H3 · 17n+5"],
+];
+const FRAME_ALIGN_KEYS = FRAME_ALIGN_CHOICES.map(([value]) => value);
+// 尺寸对齐：VAE 的 downscale_ratio 是 8（SD/Flux/Wan）/ 16 / 32（LTXV），
+// 不对齐时下游 VAEEncode 会自己裁掉边缘几像素。0 = 不限制。
+const SIZE_ALIGN_KEYS = [0, 8, 16, 32, 64];
+const DEFAULT_FRAME_OPTIONS = {
+  start_frame: 0, max_frames: 16, frame_step: 1, max_side: 512, frame_align: "", size_align: 0,
+};
+
 function defaultState() {
   return {
     v: 2, kind: "av", videos: [], audios: [],
     picked_videos: [], picked_audios: [], select: false, batch: false, cursor: 0,
     video_audio: false, legacy_pairs: false, port_order: [], hidden_links: {},
     output_mode: "video",
-    frame_options: { start_frame: 0, max_frames: 16, frame_step: 1, max_side: 512 },
+    frame_options: { ...DEFAULT_FRAME_OPTIONS },
   };
 }
 
@@ -283,12 +318,12 @@ function readState(node) {
     out.videos = cleanList(raw.pairs.map((p) => p && p.video), "video");
     out.audios = cleanList(raw.pairs.map((p) => p && p.audio), "audio");
     out.legacy_pairs = true;
-    out.pairs = raw.pairs.slice(0, AV_ITEM_LIMIT);
+    out.pairs = AV_ITEM_LIMIT ? raw.pairs.slice(0, AV_ITEM_LIMIT) : raw.pairs.slice();
   }
   out.select = !!raw.select;
   out.batch = !!raw.batch;
   out.video_audio = raw.video_audio === true;
-  out.cursor = intValue(raw.cursor, 0, 0, AV_ITEM_LIMIT - 1);
+  out.cursor = intValue(raw.cursor, 0, 0, AV_ITEM_LIMIT ? AV_ITEM_LIMIT - 1 : Number.MAX_SAFE_INTEGER);
   const matchSelectors = (value, list) => {
     const result = [];
     for (const entry of Array.isArray(value) ? value : []) {
@@ -336,9 +371,11 @@ function readState(node) {
   const fo = raw.frame_options || {};
   out.frame_options = {
     start_frame: intValue(fo.start_frame, 0, 0, 100000),
-    max_frames: intValue(fo.max_frames, 16, 1, 128),
+    max_frames: intValue(fo.max_frames, 16, 0, 128),
     frame_step: intValue(fo.frame_step, 1, 1, 60),
     max_side: intValue(fo.max_side, 512, 0, 2048),
+    frame_align: FRAME_ALIGN_KEYS.includes(fo.frame_align) ? fo.frame_align : "",
+    size_align: SIZE_ALIGN_KEYS.includes(Number(fo.size_align)) ? Number(fo.size_align) : 0,
   };
   const count = pairCount(out);
   if (count) out.cursor = Math.min(out.cursor, count - 1);
@@ -367,7 +404,7 @@ function pairCount(state) {
   const count = state.legacy_pairs && state.batch && Array.isArray(state.pairs)
     ? state.pairs.length
     : Math.max(effectiveList(state, "video").length, effectiveList(state, "audio").length);
-  return state.batch ? Math.min(AV_ITEM_LIMIT, count) : Math.min(AV_SLOTS, count);
+  return state.batch ? (AV_ITEM_LIMIT ? Math.min(AV_ITEM_LIMIT, count) : count) : Math.min(AV_SLOTS, count);
 }
 
 function pairAt(state, index) {
@@ -484,7 +521,7 @@ function mergeTargets(...groups) {
   return merged;
 }
 
-function syncOutputs(node, state) {
+function syncOutputs(node, state, force) {
   if (!node.outputs) node.outputs = [];
   if (node.__kdAVRebuildingOutputs || app.configuringGraph) return;
   const graph = node.graph || app.graph;
@@ -524,7 +561,10 @@ function syncOutputs(node, state) {
     if (state.video_audio) nextLayout.push("video_audio_" + index);
   }
   for (let index = 1; index <= audioCount; index++) nextLayout.push("audio_" + index);
-  if (node.__kdAVGrowOnly || (node.__kdAVJustConfigured && Date.now() - node.__kdAVJustConfigured < 1000)) {
+  // force：配置刚结束、连线已恢复完时允许收缩。默认的「1 秒内只增不减」是给
+  // 连线恢复过程兜底的，但工作流里保存的 port_order 往往比实际用到的多，
+  // 不强制收缩一次，节点会一直按全量端口撑高（打开后得手动刷新节点才恢复）。
+  if (!force && (node.__kdAVGrowOnly || (node.__kdAVJustConfigured && Date.now() - node.__kdAVJustConfigured < 1000))) {
     const merged = node.outputs.map((port, index) => legacyOutputKey(port, index));
     for (const key of nextLayout) if (!merged.includes(key)) merged.push(key);
     nextLayout = merged.slice(0, AV_OUTPUT_SLOTS);
@@ -554,6 +594,7 @@ function syncOutputs(node, state) {
     keyedTargets.set(key, mergeTargets(keyedTargets.get(key), targets));
   }
 
+  let shrunkPorts = 0;
   if (appendOnly) {
     nextLayout.slice(node.outputs.length).forEach((key) => {
       const info = avPortInfo(key);
@@ -561,6 +602,9 @@ function syncOutputs(node, state) {
       else node.outputs.push({ name: key, type: info.type, links: [] });
     });
   } else if (!same) {
+    // 收缩掉的端口数：节点高度是按端口数撑起来的，端口少了不跟着减高度，
+    // 面板和端口之间就会空出一大片（这次「打开变长」的观感就是这么来的）。
+    shrunkPorts = Math.max(0, node.outputs.length - nextLayout.length);
     node.__kdAVRebuildingOutputs = true;
     try {
       for (let i = node.outputs.length - 1; i >= 0; i--) {
@@ -633,6 +677,17 @@ function syncOutputs(node, state) {
   const stateWidget = (node.widgets || []).find((widget) => widget.name === "media_state");
   if (stateWidget) stateWidget.value = JSON.stringify(state);
   node.__kdAVOutputSignature = JSON.stringify(nextLayout);
+  if (force && shrunkPorts > 0 && typeof node.setSize === "function") {
+    // 只减掉「消失的端口」占的高度，用户手动拉大的余量保留。
+    const slotH = Number((typeof window !== "undefined" && window.LiteGraph && window.LiteGraph.NODE_SLOT_HEIGHT) || 20) || 20;
+    const height = Number(node.size && node.size[1]) || 0;
+    if (height > 0) {
+      const target = Math.max(140, height - shrunkPorts * slotH);
+      if (target < height - 1) {
+        try { node.setSize([Number(node.size[0]) || 460, target]); } catch (_) {}
+      }
+    }
+  }
   try { node.setDirtyCanvas(true, true); } catch (_) {}
 }
 
@@ -1020,7 +1075,7 @@ function closeSegmentPopup(owner = null) {
   }
 }
 
-function openSegmentPopup(anchor, item, onAdd, getLimit = () => AV_SLOTS, owner = null) {
+function openSegmentPopup(anchor, item, onAdd, getLimit = () => 0, owner = null) {
   closeSegmentPopup();
   closeTrimPopup();
   const el = document.createElement("div");
@@ -1152,8 +1207,15 @@ function openSegmentPopup(anchor, item, onAdd, getLimit = () => AV_SLOTS, owner 
   scroll.append(previewBox, controls, results);
   const footer = document.createElement("div"); footer.className = "kav-seg-foot";
   const add = document.createElement("button"); add.type = "button"; add.className = "kd-btn kd-p"; add.innerHTML = SEG_ICONS.add;
-  const segmentLimit = () => Math.max(1, Math.min(AV_ITEM_LIMIT, Number(getLimit()) || AV_SLOTS));
-  add.appendChild(document.createTextNode(t("Add to node (up to {n} segments)", { n: segmentLimit() }))); add.disabled = true;
+  // 条目上限由后端给出；0 表示不限制，此时不显示任何数字上限。
+  const segmentLimit = () => {
+    const limit = Number(getLimit());
+    if (!Number.isFinite(limit) || limit <= 0) return 0;
+    return Math.max(1, AV_ITEM_LIMIT ? Math.min(AV_ITEM_LIMIT, limit) : limit);
+  };
+  add.appendChild(document.createTextNode(segmentLimit()
+    ? t("Add to node (up to {n} segments)", { n: segmentLimit() })
+    : t("Add to node"))); add.disabled = true;
   const exportBtn = document.createElement("button"); exportBtn.type = "button"; exportBtn.className = "kd-btn"; exportBtn.innerHTML = SEG_ICONS.export;
   exportBtn.appendChild(document.createTextNode(t("Export segments"))); exportBtn.disabled = true;
   const footCount = document.createElement("span"); footCount.className = "kav-seg-count"; footCount.textContent = t("Selected {n}", { n: 0 });
@@ -1439,8 +1501,9 @@ function openSegmentPopup(anchor, item, onAdd, getLimit = () => AV_SLOTS, owner 
     const picked = checkedSegments();
     if (!picked.length) { setMessage(t("Select at least one segment"), true); return; }
     const limit = segmentLimit();
-    const chosen = picked.slice(0, limit);
-    if (picked.length > limit) kdToast(t("Only the first {n} selected segments were added", { n: limit }));
+    // limit 为 0 表示不限制，全部加入。
+    const chosen = limit ? picked.slice(0, limit) : picked;
+    if (limit && picked.length > limit) kdToast(t("Only the first {n} selected segments were added", { n: limit }));
     const items = chosen.map((s) => cleanItem({ ...item, segment_id: s.segment_id, trim_start: s.start, trim_end: s.end }, "video")).filter(Boolean);
     if (items.length) onAdd(items);
   };
@@ -2217,13 +2280,128 @@ function build(node) {
     });
   }
   const foot = document.createElement("div"); foot.className = "kav-foot";
+  // 帧参数弹层：节点顶部已经排满开关和模式按钮，4 个帧参数塞不进去，
+  // 改成锚定在齿轮按钮上的浮层；挂到 body 上，避免被卡片 overflow 裁掉。
+  const frameBtn = document.createElement("button");
+  frameBtn.type = "button"; frameBtn.className = "kd-btn kav-fbtn";
+  frameBtn.textContent = "⚙";
+  frameBtn.title = t("Frame settings");
+
+  const fpop = document.createElement("div");
+  fpop.className = "kav-fpop"; fpop.hidden = true;
+  const fpopTitle = document.createElement("h4"); fpopTitle.textContent = t("Frame settings");
+  fpop.appendChild(fpopTitle);
+  const FRAME_FIELDS = [
+    { key: "start_frame", label: "Start frame", min: 0, max: 100000, hint: "" },
+    { key: "max_frames", label: "Max frames", min: 0, max: 128,
+      hint: "0 means all frames in the trim window" },
+    { key: "frame_step", label: "Frame step", min: 1, max: 60, hint: "" },
+    { key: "max_side", label: "Max side", min: 0, max: 2048, hint: "0 means original size" },
+  ];
+  const fInputs = {};
+  for (const field of FRAME_FIELDS) {
+    const row = document.createElement("label");
+    const fname = document.createElement("span"); fname.textContent = t(field.label);
+    const input = document.createElement("input");
+    input.type = "number"; input.step = "1";
+    input.min = String(field.min); input.max = String(field.max);
+    if (field.hint) input.title = t(field.hint);
+    input.onchange = () => {
+      const fallback = readState(node).frame_options[field.key];
+      const value = intValue(input.value, fallback, field.min, field.max);
+      input.value = String(value);
+      if (value !== fallback) pushFrameOptions({ [field.key]: value });
+      else syncFramePop();
+    };
+    row.append(fname, input);
+    fpop.appendChild(row);
+    fInputs[field.key] = input;
+  }
+  const fReset = document.createElement("button");
+
+  // 帧数对齐：视频模型普遍要求「div*n+mod」帧，按模型族选即可，不必记公式。
+  const alignRow = document.createElement("label");
+  const alignName = document.createElement("span"); alignName.textContent = t("Frame alignment");
+  const alignSel = document.createElement("select");
+  for (const [value, label] of FRAME_ALIGN_CHOICES) {
+    const opt = document.createElement("option");
+    opt.value = value; opt.textContent = t(label);
+    alignSel.appendChild(opt);
+  }
+  alignSel.onchange = () => pushFrameOptions({ frame_align: alignSel.value });
+  alignRow.append(alignName, alignSel);
+  fpop.insertBefore(alignRow, fReset);
+
+  // 尺寸对齐：对齐到 VAE 的 downscale_ratio 倍数，免得下游 VAEEncode 悄悄裁边。
+  const sizeRow = document.createElement("label");
+  const sizeName = document.createElement("span"); sizeName.textContent = t("Size alignment");
+  const sizeSel = document.createElement("select");
+  for (const value of SIZE_ALIGN_KEYS) {
+    const opt = document.createElement("option");
+    opt.value = String(value);
+    opt.textContent = value ? String(value) : t("No alignment");
+    sizeSel.appendChild(opt);
+  }
+  sizeSel.onchange = () => pushFrameOptions({ size_align: Number(sizeSel.value) });
+  sizeRow.append(sizeName, sizeSel);
+  fpop.insertBefore(sizeRow, fReset);
+
+  fReset.type = "button"; fReset.className = "kd-btn"; fReset.textContent = t("Restore defaults");
+  fReset.onclick = () => pushFrameOptions({ ...DEFAULT_FRAME_OPTIONS });
+  fpop.appendChild(fReset);
+  document.body.appendChild(fpop);
+
+  function syncFramePop() {
+    const fo = readState(node).frame_options || {};
+    for (const field of FRAME_FIELDS) {
+      const value = fo[field.key];
+      fInputs[field.key].value = String(value == null ? DEFAULT_FRAME_OPTIONS[field.key] : value);
+    }
+    alignSel.value = FRAME_ALIGN_KEYS.includes(fo.frame_align) ? fo.frame_align : "";
+    sizeSel.value = String(SIZE_ALIGN_KEYS.includes(Number(fo.size_align)) ? Number(fo.size_align) : 0);
+  }
+
+  function pushFrameOptions(patch) {
+    mutate((st) => {
+      st.frame_options = { ...(st.frame_options || {}), ...patch };
+    });
+    syncFramePop();
+  }
+
+  function closeFramePop() { fpop.hidden = true; }
+
+  function openFramePop() {
+    if (!fpop.hidden) { closeFramePop(); return; }
+    syncFramePop();
+    fpop.hidden = false;
+    const anchor = frameBtn.getBoundingClientRect();
+    const width = fpop.offsetWidth, height = fpop.offsetHeight;
+    // 默认贴按钮右下方；下方放不下就翻到上方，左右再夹进视口。
+    let top = anchor.bottom + 6;
+    if (top + height > window.innerHeight - 8) top = Math.max(8, anchor.top - height - 6);
+    const left = Math.max(8, Math.min(anchor.right - width, window.innerWidth - width - 8));
+    fpop.style.left = left + "px";
+    fpop.style.top = top + "px";
+  }
+
+  const onFrameDoc = (ev) => {
+    if (fpop.hidden) return;
+    // 点按钮本身不关：否则 pointerdown 关掉、紧接着 click 又打开，会闪一下。
+    if (fpop.contains(ev.target) || frameBtn.contains(ev.target)) return;
+    closeFramePop();
+  };
+  const onFrameKey = (ev) => { if (ev.key === "Escape") closeFramePop(); };
+  document.addEventListener("pointerdown", onFrameDoc, true);
+  document.addEventListener("keydown", onFrameKey, true);
+  frameBtn.onclick = openFramePop;
+
   const run = document.createElement("button"); run.type = "button"; run.className = "kd-btn kd-p kav-run"; run.textContent = t("Run");
-  foot.append(setsBtn, run); card.append(top, body, foot);
+  foot.append(setsBtn, frameBtn, run); card.append(top, body, foot);
   node.addDOMWidget("kedou_av", "div", card, { getMinHeight: () => 260, hideOnZoom: false, serialize: false });
   const domW = node.widgets.find((w) => w.name === "kedou_av");
   if (domW) { domW.serialize = false; if (domW.options) domW.options.serialize = false; }
   try { node.setSize([Math.max(Number(node.size && node.size[0]) || 0, 460), 300]); } catch (_) {}
-  const ui = { card, body, top, topCount, setsBtn, videoMode, framesMode, selectCb, batchCb, videoAudioCb, sections, run };
+  const ui = { card, body, top, topCount, setsBtn, frameBtn, fpop, videoMode, framesMode, selectCb, batchCb, videoAudioCb, sections, run };
   node.__kdAVUI = ui;
   ui.render = render;
 
@@ -2235,13 +2413,18 @@ function build(node) {
     if (st.legacy_pairs) { st.legacy_pairs = false; delete st.pairs; }
     fn(st); writeState(node, st); render();
   }
-  function addItems(slot, items, limit = readState(node).batch ? AV_ITEM_LIMIT : AV_SLOTS) {
+  // limit 为 0 表示不限制条数（批次模式逐组排队，条目数只影响排队长度）。
+  function addItems(slot, items, limit = 0) {
     mutate((st) => {
       const key = slot === "video" ? "videos" : "audios";
       const pkey = slot === "video" ? "picked_videos" : "picked_audios";
       const seen = new Set(st[key].map((x) => x.id));
-      for (const item of items) {
-        if (st[key].length >= limit) break;
+      for (const raw of items) {
+        if (limit && st[key].length >= limit) break;
+        // 调用方可能直接给裸对象（分段面板只带 filename/trim/segment_id，不带 id）。
+        // 不补 id 的话每一项的 id 都是 undefined，去重集合会把第二个起全部当重复跳过，
+        // 表现就是「选了 28 段只进去 1 段」。cleanItem 对已清洗过的对象是幂等的。
+        const item = cleanItem(raw, slot);
         if (!item || seen.has(item.id)) continue;
         st[key].push(item); seen.add(item.id);
       }
@@ -2249,7 +2432,10 @@ function build(node) {
       st[pkey] = st[pkey].filter((id) => liveIds.has(id));
     });
     const st = readState(node);
-    if ((slot === "video" ? st.videos : st.audios).length >= limit) kdToast(t("Up to {n} items", { n: limit }));
+    // limit 为 0 表示不限制条数，别拿 0 去比长度，否则每次都弹「最多 0 条」。
+    if (limit && (slot === "video" ? st.videos : st.audios).length >= limit) {
+      kdToast(t("Up to {n} items", { n: limit }));
+    }
   }
   function updateItem(slot, id, patch, repaint = true) {
     selectionVersion += 1;
@@ -2300,7 +2486,7 @@ function build(node) {
         }
         if (selectionVersion !== version || !nodeOnCanvas(node)) {
           if (uploaded.length) kdToast(t("Selection changed; upload was not applied"), true);
-        } else if (uploaded.length) addItems(slot, uploaded, AV_ITEM_LIMIT);
+        } else if (uploaded.length) addItems(slot, uploaded);
         if (failed.length) kdToast(t("Upload failed: {names}", { names: failed.join(", ") }), true);
       } finally { s.upload.disabled = false; }
     };
@@ -2352,7 +2538,7 @@ function build(node) {
     for (const slot of ["video", "audio"]) {
       const s = sections[slot], list = st[slot === "video" ? "videos" : "audios"];
       const picked = slot === "video" ? st.picked_videos : st.picked_audios;
-      s.count.textContent = list.length + "/" + AV_ITEM_LIMIT;
+      s.count.textContent = AV_ITEM_LIMIT ? list.length + "/" + AV_ITEM_LIMIT : String(list.length);
       s.clear.hidden = !list.length;
       s.list.classList.toggle("has-items", !!list.length);
       s.list.innerHTML = "";
@@ -2388,9 +2574,15 @@ function build(node) {
             (patch) => updateItem(slot, item.id, patch, false),
             slot === "video" ? (source, getLimit, owner) => {
               const current = findItemBySelector(readState(node)[key], source.id) || source;
-              openSegmentPopup(cell, current, (items) => addItems("video", items), getLimit, owner);
+              const onAdd = (items) => addItems("video", items);
+              // 新面板是默认入口；旧面板保留，可从新面板顶部「旧版」切回。
+              openSegPanel(cell, current, onAdd, {
+                owner,
+                onLegacy: () => openSegmentPopup(cell, current, onAdd, getLimit, owner),
+              });
             } : null,
-            () => readState(node).batch ? AV_ITEM_LIMIT : AV_SLOTS,
+            // 返回 0 表示不限制：条目数不再设人工上限，并行输出由节点端口数决定。
+            () => 0,
             () => readState(node).select,
             node);
         }
@@ -2413,8 +2605,12 @@ function build(node) {
 
   run.onclick = () => runAV(node);
   const onCfg = node.onConfigure;
-  node.onConfigure = function () {
+  node.onConfigure = function (info) {
     const r = typeof onCfg === "function" ? onCfg.apply(this, arguments) : undefined;
+    // 工作流里保存的节点高度。新版前端会先按节点定义的 64 个输出算一次尺寸，
+    // 把节点撑到一千多像素，之后端口收缩了高度也不会自己回去 —— 所以要记下原值。
+    const savedH = info && Array.isArray(info.size) ? Number(info.size[1]) || 0 : 0;
+    if (savedH > 0) node.__kdAVSavedH = savedH;
     const configuredState = readState(node);
     node.__kdAVGrowOnly = true;
     const token = (node.__kdAVCfgToken = (node.__kdAVCfgToken || 0) + 1);
@@ -2436,7 +2632,18 @@ function build(node) {
           : settledState;
         restoreConfiguredOutputs(node, restoreState);
         render();
-        syncOutputs(node, settledState);
+        // 强制收缩一次：把保存下来的全量 port_order 压回「实际连线的 + 每类最小一组」，
+        // 否则 64 个端口会把节点撑到一千多像素高，只能靠手动刷新节点才恢复。
+        syncOutputs(node, settledState, true);
+        // 端口缩了，高度得跟着回退：压到「内容最小高度」和「保存高度」里的较大者，
+        // 用户手动拉大的余量保留，只吃掉前端按 64 输出预撑出来的那截。
+        try {
+          const measured = typeof node.computeSize === "function" ? node.computeSize() : null;
+          const computeH = measured && Number.isFinite(Number(measured[1])) ? Math.ceil(Number(measured[1])) : 0;
+          const target = Math.max(computeH, Number(node.__kdAVSavedH) || 0);
+          const current = Number(node.size && node.size[1]) || 0;
+          if (target > 0 && current > target + 20) node.setSize([Number(node.size[0]) || 460, target]);
+        } catch (_) { /* 尺寸回退失败不影响端口恢复 */ }
       } catch (error) {
         node.__kdAVRestoreError = String(error && error.stack || error);
         console.error("[kedou] AV 工作流端口恢复失败", error);
@@ -2496,6 +2703,11 @@ function build(node) {
     closeSegmentPopup(node);
     closeTrimPopup(node);
     closeAudioPopup();
+    // 弹层挂在 body 上，不跟着节点走，必须手动摘掉监听和 DOM，否则删节点后留下孤儿。
+    closeFramePop();
+    document.removeEventListener("pointerdown", onFrameDoc, true);
+    document.removeEventListener("keydown", onFrameKey, true);
+    if (fpop.parentNode) fpop.parentNode.removeChild(fpop);
     if (node.__kdAVRun) node.__kdAVRun.cancelled = true;
     if (node.__kdAVUnsub) { node.__kdAVUnsub(); node.__kdAVUnsub = null; }
     return typeof onRm === "function" ? onRm.apply(this, arguments) : undefined;
@@ -2560,9 +2772,23 @@ async function runAV(node) {
   }
 }
 
+// 从后端拉取真实上限覆盖本地默认值；失败时保留默认值，不影响节点可用。
+async function syncAvLimits() {
+  try {
+    const response = await fetch("/ps/av/limits", { headers: { Accept: "application/json" } });
+    if (!response.ok) return;
+    const data = await response.json();
+    if (!data || data.ok !== true) return;
+    const slots = Number(data.slots), outputSlots = Number(data.output_slots), itemLimit = Number(data.item_limit);
+    if (Number.isFinite(outputSlots) && outputSlots > 0) AV_OUTPUT_SLOTS = outputSlots;
+    if (Number.isFinite(slots) && slots > 0) AV_SLOTS = slots;
+    if (Number.isFinite(itemLimit) && itemLimit >= 0) AV_ITEM_LIMIT = itemLimit;
+  } catch (_) {}
+}
+
 app.registerExtension({
   name: "kedou.avLoader",
-  async setup() { await initI18n(app); },
+  async setup() { await initI18n(app); await syncAvLimits(); },
   nodeCreated(node) {
     const cls = (node.constructor && node.constructor.comfyClass) || node.comfyClass || "";
     if (cls !== NODE_CLASS) return;
