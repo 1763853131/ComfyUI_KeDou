@@ -2,10 +2,13 @@
 """媒体库清单、媒体选取（复制到 input）、真缩略图与视频时长裁剪缓存。"""
 
 import asyncio
+import concurrent.futures
 import hashlib
 import math
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -26,7 +29,60 @@ MEDIA_UPLOAD_LIMITS = {"image": 32 * 1024 ** 2, "video": 2 * 1024 ** 3,
                        "audio": 2 * 1024 ** 3}
 UPLOAD_CONCURRENCY = 4
 _upload_slots = threading.BoundedSemaphore(UPLOAD_CONCURRENCY)
-AV_MEMORY_LIMIT = 2 * 1024 ** 3
+
+
+def _parse_memory_size(raw):
+    """把 "8G" / "512M" / "1073741824" 解析成字节数；无法识别返回 None。"""
+    text = str(raw or "").strip().lower().replace("_", "").replace(" ", "")
+    if not text:
+        return None
+    units = {"k": 1024, "m": 1024 ** 2, "g": 1024 ** 3, "t": 1024 ** 4,
+             "kb": 1024, "mb": 1024 ** 2, "gb": 1024 ** 3, "tb": 1024 ** 4}
+    factor = 1
+    for suffix in ("tb", "gb", "mb", "kb", "t", "g", "m", "k"):
+        if text.endswith(suffix):
+            factor = units[suffix]
+            text = text[:-len(suffix)]
+            break
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    return int(value * factor)
+
+
+def _available_memory():
+    """当前可用物理内存（字节）；没有 psutil 时返回 None。"""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    try:
+        return int(psutil.virtual_memory().available)
+    except Exception:                                   # noqa: BLE001
+        return None
+
+
+def _default_av_memory_limit():
+    """音视频解码的峰值预算。
+
+    2026-12-10 改：原来硬编码 2GB（2026-11-27 只按 512px 缩略图量级定的），
+    原尺寸 2518×1080 一帧 float32 就 32.6MB，3 秒 90 帧在数学上就放不进 2GB。
+    现在按当前可用内存的 50% 算，下限保留 2GB（小内存机器不比原来更差）。
+    KEDOU_AV_MEMORY 可显式覆盖，写 "8G" / "512M" / 字节数都行。
+    """
+    override = _parse_memory_size(os.environ.get("KEDOU_AV_MEMORY"))
+    if override:
+        return override
+    available = _available_memory()
+    if not available:
+        return 2 * 1024 ** 3
+    return max(2 * 1024 ** 3, available // 2)
+
+
+AV_MEMORY_LIMIT = _default_av_memory_limit()
 MEDIA_CAP = 400          # 单次最多返回多少条（上千条对选择器没意义还占带宽）
 # 遍历时的收集上限，防目录爆炸；**排序完成后**再按 MEDIA_CAP 截断。
 # 2026-09-28 修：以前是用 MEDIA_CAP 在循环里就 break，等于「先收满 400 再排序」，
@@ -1245,6 +1301,18 @@ KEYFRAME_EDGE_RATIO = 0.12
 KEYFRAME_EDGE_MIN_SECONDS = 0.08
 KEYFRAME_ANALYSIS_WIDTH = 320
 KEYFRAME_LIMIT = 500
+# 每个候选帧都要独立打开容器并 seek（同一容器反复 seek 解不到目标帧），实测单帧约 0.6s。
+# 串行时 20 多个镜头就会撞上接口超时，所以按候选帧并行解码；av/PyAV 在解码时会释放 GIL。
+KEYFRAME_WORKERS = 8
+# 优先用关键帧（I 帧）。实测这个视频 GOP=5 秒、全片 17 个 I 帧，只解 I 帧 0.38 秒就能拿全；
+# 而要解一帧非关键帧，得从上个 I 帧往前解 75 帧（32 秒/全片的物理成本）。
+# 剪辑软件时间轴上的胶片条本质上就是 I 帧序列，所以它「瞬间出图」。
+# 区间里有 I 帧就从 I 帧里挑（评分照做，只是候选变少）；没有才补解非关键帧。
+KEYFRAME_FIRST = True
+# 扫到的 I 帧指标缓存条数（按源文件 mtime+size 指纹，改过文件自动失效）。
+KEYFRAME_INDEX_CACHE = 16
+_KEYFRAME_METRICS = {}
+_KEYFRAME_METRICS_LOCK = threading.Lock()
 
 
 def _frame_metrics(gray):
@@ -1332,6 +1400,128 @@ def _decode_frame_gray(path, target_time, analysis_width=KEYFRAME_ANALYSIS_WIDTH
         return np.asarray(small.to_ndarray(), dtype=np.float32)
 
 
+def _decode_shot_gray(path, start, end, moments, analysis_width=KEYFRAME_ANALYSIS_WIDTH,
+                      cancel=None, deadline=None):
+    """在一个镜头内只 seek 一次，顺序解码，沿途取出各候选时刻的帧。
+
+    返回 [(moment, gray), ...]，顺序与 moments 一致，解不出帧的时刻直接缺席。
+
+    为什么不是每个候选各 seek 一次：源的关键帧间隔（GOP）实测可达 5 秒，seek 只会落到
+    前一个关键帧，之后还要逐帧解码到目标时刻。按候选逐个 seek 等于把同一段反复解码，
+    12 段 × 8 候选实测 75 秒；改为每段 seek 一次顺序扫过去，同样的帧只需 24 秒。
+    """
+    import av
+    import numpy as np
+
+    if not moments:
+        return []
+    width = int(analysis_width)
+    with av.open(path, mode="r") as container:
+        stream = next((s for s in container.streams if s.type == "video"), None)
+        if stream is None:
+            raise ValueError("没有视频流")
+        if _source_frame_memory(stream.width, stream.height) > AV_MEMORY_LIMIT:
+            raise ValueError("视频源帧超过 AV 内存保护限制")
+        # 容器级 seek 用微秒时间轴；传 stream= 会按该流时间基解释，实测会落到片尾。
+        container.seek(int(max(0.0, start) * 1000000), backward=True)
+        pending = list(moments)
+        out = []
+        for candidate in container.decode(stream):
+            if cancel is not None and cancel.is_set():
+                raise RuntimeError("关键帧挑选已取消")
+            if deadline is not None and time.monotonic() > deadline:
+                raise TimeoutError("关键帧挑选超时")
+            if _source_frame_memory(candidate.width, candidate.height) > AV_MEMORY_LIMIT:
+                raise ValueError("视频源帧超过 AV 内存保护限制")
+            stamp = getattr(candidate, "time", None)
+            if stamp is None and getattr(candidate, "pts", None) is not None:
+                stamp = float(candidate.pts * stream.time_base)
+            if stamp is None:
+                continue
+            stamp = float(stamp)
+            if stamp > end + 1e-6 and not pending:
+                break
+            # 一帧可能同时越过多个候选时刻（候选比帧间隔还密时），都按这一帧记录。
+            while pending and stamp + 1e-6 >= pending[0]:
+                moment = pending.pop(0)
+                scale = min(1.0, float(width) / float(max(1, candidate.width)))
+                w = max(2, int(round(candidate.width * scale)))
+                h = max(2, int(round(candidate.height * scale)))
+                small = candidate.reformat(width=w, height=h, format="gray")
+                out.append((moment, np.asarray(small.to_ndarray(), dtype=np.float32)))
+            if not pending:
+                break
+            if stamp > end + 1e-6:
+                break
+    return out
+
+
+def _scan_keyframe_metrics(path, until, analysis_width=KEYFRAME_ANALYSIS_WIDTH,
+                           cancel=None, deadline=None):
+    """顺序扫过容器，只解码关键帧，顺手算好指标。
+
+    返回 ([(time, metrics), ...], 扫到的时间点)。解码器设 skip_frame=NONKEY 后不会去解
+    P/B 帧，所以成本只和 I 帧数量有关：实测 85 秒视频 17 个 I 帧只要 0.38 秒，
+    而顺序解完全部 2547 帧要 32 秒——这就是剪辑软件胶片条「瞬间出图」的原因。
+    """
+    import av
+    import numpy as np
+
+    out = []
+    width = int(analysis_width)
+    last = -1.0
+    with av.open(path, mode="r") as container:
+        stream = next((s for s in container.streams if s.type == "video"), None)
+        if stream is None:
+            raise ValueError("没有视频流")
+        if _source_frame_memory(stream.width, stream.height) > AV_MEMORY_LIMIT:
+            raise ValueError("视频源帧超过 AV 内存保护限制")
+        stream.codec_context.skip_frame = "NONKEY"
+        for frame in container.decode(stream):
+            if cancel is not None and cancel.is_set():
+                raise RuntimeError("关键帧挑选已取消")
+            if deadline is not None and time.monotonic() > deadline:
+                raise TimeoutError("关键帧挑选超时")
+            if _source_frame_memory(frame.width, frame.height) > AV_MEMORY_LIMIT:
+                raise ValueError("视频源帧超过 AV 内存保护限制")
+            stamp = getattr(frame, "time", None)
+            if stamp is None and getattr(frame, "pts", None) is not None:
+                stamp = float(frame.pts * stream.time_base)
+            if stamp is None:
+                continue
+            stamp = float(stamp)
+            last = stamp
+            scale = min(1.0, float(width) / float(max(1, frame.width)))
+            w = max(2, int(round(frame.width * scale)))
+            h = max(2, int(round(frame.height * scale)))
+            small = frame.reformat(width=w, height=h, format="gray")
+            gray = np.asarray(small.to_ndarray(), dtype=np.float32)
+            out.append((stamp, _frame_metrics(gray)))
+            if stamp > until + 1e-6:
+                break
+    return out, last
+
+
+def _cached_keyframe_metrics(path, until):
+    """按源文件指纹缓存 I 帧指标，避免每次打开浮层都重扫一遍。"""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return [], -1.0
+    key = "%s|%d|%d|%d" % (path, stat.st_mtime_ns, stat.st_size, KEYFRAME_ANALYSIS_WIDTH)
+    with _KEYFRAME_METRICS_LOCK:
+        hit = _KEYFRAME_METRICS.get(key)
+    # 之前只扫到更早的位置就不算命中：区间越长需要越多的 I 帧。
+    if hit is not None and hit[1] + 1e-6 >= until:
+        return hit
+    metrics, last = _scan_keyframe_metrics(path, until)
+    with _KEYFRAME_METRICS_LOCK:
+        if len(_KEYFRAME_METRICS) >= KEYFRAME_INDEX_CACHE:
+            _KEYFRAME_METRICS.clear()
+        _KEYFRAME_METRICS[key] = (metrics, last)
+    return metrics, last
+
+
 def pick_keyframes(path, segments, candidates=KEYFRAME_CANDIDATES, cancel=None, timeout=None) -> dict:
     """为每个镜头挑一张最佳关键帧。
 
@@ -1354,49 +1544,360 @@ def pick_keyframes(path, segments, candidates=KEYFRAME_CANDIDATES, cancel=None, 
         return {"ok": False, "error": "镜头数超过 %d 上限" % KEYFRAME_LIMIT}
 
     deadline = time.monotonic() + float(timeout) if timeout is not None else None
-    keyframes = []
+    # 先把所有区间校验一遍：参数错误要在开工前一次性拒掉，不能跑一半才报错。
+    windows = []
+    for index, segment in enumerate(segments):
+        if not isinstance(segment, dict):
+            return {"ok": False, "error": "第 %d 段必须是对象" % (index + 1)}
+        try:
+            start = float(segment["start"])
+            end = float(segment["end"])
+        except (KeyError, TypeError, ValueError):
+            return {"ok": False, "error": "第 %d 段缺少合法的 start/end" % (index + 1)}
+        if not math.isfinite(start) or not math.isfinite(end) or end <= start or start < 0:
+            return {"ok": False, "error": "第 %d 段区间非法" % (index + 1)}
+        windows.append((index, start, end))
+
+    # 先用 I 帧覆盖：区间内有 I 帧就从 I 帧里评分挑选，不解任何 P/B 帧。
+    # 只有覆盖不到的镜头才补解非关键帧——每个镜头仍只 seek 一次、顺序取全部候选，
+    # 因为逐候选 seek 会把同一段反复解码（GOP 实测 5 秒），是更早前撞超时的主因。
+    scored_by_index = {}
+    gaps = []
     try:
         import av  # noqa: F401
-        for index, segment in enumerate(segments):
-            if cancel is not None and cancel.is_set():
-                raise RuntimeError("关键帧挑选已取消")
-            if deadline is not None and time.monotonic() > deadline:
-                raise TimeoutError("关键帧挑选超时")
-            if not isinstance(segment, dict):
-                return {"ok": False, "error": "第 %d 段必须是对象" % (index + 1)}
+        pool = []
+        if KEYFRAME_FIRST:
             try:
-                start = float(segment["start"])
-                end = float(segment["end"])
-            except (KeyError, TypeError, ValueError):
-                return {"ok": False, "error": "第 %d 段缺少合法的 start/end" % (index + 1)}
-            if not math.isfinite(start) or not math.isfinite(end) or end <= start or start < 0:
-                return {"ok": False, "error": "第 %d 段区间非法" % (index + 1)}
+                pool, _scanned = _cached_keyframe_metrics(
+                    path, max(end for _index, _start, end in windows))
+            except (RuntimeError, TimeoutError):
+                raise                                   # 取消/超时按错误上报，不静默降级
+            except Exception:                           # noqa: BLE001
+                pool = []                               # 扫不了就退回逐帧解码
+        # 命中 I 帧时下面可能一个非关键帧都不解，取消信号就没地方检查了，这里补一次。
+        if cancel is not None and cancel.is_set():
+            raise RuntimeError("关键帧挑选已取消")
+        for index, start, end in windows:
+            # I 帧位置固定，边界余量要比候选帧宽松：短镜头的整个区间可能只有一个 I 帧。
+            margin = min(KEYFRAME_EDGE_MIN_SECONDS, (end - start) * KEYFRAME_EDGE_RATIO)
+            lo, hi = start + margin, end - margin
+            inside = [(moment, metrics) for moment, metrics in pool
+                      if lo - 1e-3 <= moment <= hi + 1e-3]
+            if inside:
+                scored_by_index[index] = inside
+            else:
+                gaps.append((index, start, end))
 
-            best = None
-            scored = []
-            for moment in _candidate_times(start, end, candidates):
-                if cancel is not None and cancel.is_set():
-                    raise RuntimeError("关键帧挑选已取消")
-                gray = _decode_frame_gray(path, moment)
-                if gray is None:
-                    continue
-                scored.append((moment, _frame_metrics(gray)))
-            if not scored:
-                keyframes.append({"index": index, "start": start, "end": end,
-                                  "time": start + (end - start) / 2.0, "score": 0.0,
-                                  "sharpness": 0.0, "exposure": 0.0, "fallback": True})
-                continue
-            peak = max(metrics["sharpness"] for _moment, metrics in scored)
-            for moment, metrics in scored:
-                score = _score_frame(metrics, peak)
-                if best is None or score > best["score"]:
-                    best = {"index": index, "start": start, "end": end, "time": moment,
-                            "score": score, "sharpness": metrics["sharpness"],
-                            "exposure": metrics["exposure"], "fallback": False}
-            keyframes.append(best)
+        def score_shot(window):
+            index, start, end = window
+            moments = _candidate_times(start, end, candidates)
+            frames = _decode_shot_gray(path, start, end, moments, cancel=cancel, deadline=deadline)
+            return index, [(moment, _frame_metrics(gray)) for moment, gray in frames]
+
+        if gaps:
+            workers = max(1, min(KEYFRAME_WORKERS, len(gaps)))
+            if workers > 1:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+                    for index, scored in executor.map(score_shot, gaps):
+                        if scored:
+                            scored_by_index[index] = scored
+            else:
+                for window in gaps:
+                    index, scored = score_shot(window)
+                    if scored:
+                        scored_by_index[index] = scored
     except Exception as exc:                            # noqa: BLE001
         return {"ok": False, "error": "关键帧挑选失败：%s" % exc}
+
+    keyframes = []
+    for index, start, end in windows:
+        scored = scored_by_index.get(index, [])
+        if not scored:
+            keyframes.append({"index": index, "start": start, "end": end,
+                              "time": start + (end - start) / 2.0, "score": 0.0,
+                              "sharpness": 0.0, "exposure": 0.0, "fallback": True})
+            continue
+        scored.sort(key=lambda pair: pair[0])
+        peak = max(metrics["sharpness"] for _moment, metrics in scored)
+        best = None
+        for moment, metrics in scored:
+            score = _score_frame(metrics, peak)
+            if best is None or score > best["score"]:
+                best = {"index": index, "start": start, "end": end, "time": moment,
+                        "score": score, "sharpness": metrics["sharpness"],
+                        "exposure": metrics["exposure"], "fallback": False}
+        keyframes.append(best)
     return {"ok": True, "count": len(keyframes), "keyframes": keyframes}
+
+
+# ---------------------------------------------------------------- 封面导出（ffmpeg 子进程）
+# 为什么换 ffmpeg 而不继续用 PyAV 逐帧解：同一段 85 秒视频顺序解 2547 帧，
+# PyAV 实测 32.4 秒、ffmpeg 命令行 5.9 秒，差 5.5 倍——差在 PyAV 每帧都要过一遍 Python + numpy。
+# 封面的活是「一次出几十张、每张都要」，交给子进程最划算；进程启动约 150ms，
+# 摊到每张图上可以忽略，而且导出即 JPEG，省掉原先「挑帧解一遍灰度、前端取图再解一遍 RGB」。
+COVER_DIR = os.path.join(os.path.dirname(paths.WORKFLOW_DIR), "kedou_covers")
+COVER_WIDTH = 320
+COVER_QUALITY = 4
+COVER_WORKERS = 8
+COVER_KEEP_DAYS = 30
+_COVER_KEY_RE = re.compile(r"^[0-9a-f]{40}$")
+_FFMPEG_BIN = {}
+_FFMPEG_LOCK = threading.Lock()
+_FFPROBE_KEYS = {}
+_FFPROBE_KEYS_LOCK = threading.Lock()
+_FFPROBE_KEYS_LIMIT = 32
+
+
+def _no_window():
+    """Windows 上别让子进程弹黑框。"""
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    return {}
+
+
+def _run_quiet(cmd, timeout=60):
+    try:
+        return subprocess.run(cmd, capture_output=True, timeout=timeout, check=False,
+                              stdin=subprocess.DEVNULL, **_no_window())
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _ffmpeg_tools():
+    """定位 ffmpeg / ffprobe，返回 (ffmpeg, ffprobe)，缺失给空串。
+
+    查找顺序：环境变量 KEDOU_FFMPEG → PATH → 插件目录 / 插件 ffmpeg/bin / ComfyUI 根。
+    找不到就是找不到，调用方必须能退回 PyAV，不能假设它一定在。
+    """
+    with _FFMPEG_LOCK:
+        if "resolved" in _FFMPEG_BIN:
+            return _FFMPEG_BIN["ffmpeg"], _FFMPEG_BIN["ffprobe"]
+        _FFMPEG_BIN["resolved"] = True
+        exe = ".exe" if os.name == "nt" else ""
+        cands = []
+        env = (os.environ.get("KEDOU_FFMPEG") or "").strip()
+        if env:
+            cands.append(env)
+        for name in ("ffmpeg" + exe, "ffmpeg"):
+            found = shutil.which(name)
+            if found:
+                cands.append(found)
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        cands.extend([os.path.join(root, "ffmpeg" + exe),
+                      os.path.join(root, "ffmpeg", "bin", "ffmpeg" + exe),
+                      os.path.join(os.path.dirname(root), "ffmpeg" + exe)])
+        ffmpeg = ""
+        for cand in cands:
+            if cand and os.path.isfile(cand):
+                ffmpeg = cand
+                break
+        probe = ""
+        if ffmpeg:
+            local = os.path.join(os.path.dirname(ffmpeg), "ffprobe" + exe)
+            if os.path.isfile(local):
+                probe = local
+            else:
+                probe = shutil.which("ffprobe" + exe) or shutil.which("ffprobe") or ""
+        _FFMPEG_BIN["ffmpeg"], _FFMPEG_BIN["ffprobe"] = ffmpeg, probe
+        return ffmpeg, probe
+
+
+def _ffprobe_keyframes(path):
+    """只读索引拿 I 帧时间，不解码任何帧。成功返回升序列表，失败返回 None。
+
+    按源文件指纹缓存：ffprobe 读 2547 个 packet 要 0.6 秒，同一个视频重开面板不该再付一次。
+    """
+    try:
+        stat = os.stat(path)
+        cache_key = "%s|%d|%d" % (path, stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        cache_key = ""
+    if cache_key:
+        with _FFPROBE_KEYS_LOCK:
+            hit = _FFPROBE_KEYS.get(cache_key)
+        if hit is not None:
+            return hit
+    _ffmpeg, probe = _ffmpeg_tools()
+    if not probe:
+        return None
+    res = _run_quiet([probe, "-v", "error", "-select_streams", "v:0", "-show_packets",
+                      "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", path],
+                     timeout=30)
+    if res is None or res.returncode != 0:
+        return None
+    times = []
+    for line in res.stdout.decode("utf-8", "replace").splitlines():
+        parts = line.strip().split(",")
+        if len(parts) < 2 or "K" not in parts[1]:
+            continue
+        try:
+            times.append(float(parts[0]))
+        except ValueError:
+            continue
+    times.sort()
+    if not times:
+        return None
+    if cache_key:
+        with _FFPROBE_KEYS_LOCK:
+            if len(_FFPROBE_KEYS) >= _FFPROBE_KEYS_LIMIT:
+                _FFPROBE_KEYS.clear()
+            _FFPROBE_KEYS[cache_key] = times
+    return times
+
+
+def _cover_key(src, moment, width):
+    """缓存键：源文件指纹 + 取图时刻 + 宽度。源变则键变，可以放心让浏览器长缓存。"""
+    try:
+        stat = os.stat(src)
+        stamp = "%d|%d" % (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        stamp = "0|0"
+    raw = "%s|%s|%.3f|%d" % (src, stamp, float(moment), int(width))
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def _render_cover(path, moment, width, dst):
+    """用 ffmpeg 导出 moment 处一帧到 dst（JPEG）。
+
+    -ss 放在 -i 之前是输入 seek：落到前一个关键帧再精确丢弃到目标时刻。实测命中
+    关键帧时 185ms、非关键帧 400ms（含约 150ms 进程启动）。
+    """
+    ffmpeg, _probe = _ffmpeg_tools()
+    if not ffmpeg:
+        return False
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+           "-ss", "%.3f" % float(moment), "-i", path, "-frames:v", "1",
+           "-vf", "scale=%d:-2" % int(width), "-q:v", str(COVER_QUALITY), dst]
+    res = _run_quiet(cmd, timeout=90)
+    return res is not None and res.returncode == 0 and os.path.isfile(dst)
+
+
+def _pick_cover_moment(start, end, marks):
+    """在镜头里挑取图时刻：优先落在区间内的 I 帧（离中点最近的），否则取中点。"""
+    mid = (start + end) / 2.0
+    margin = min(KEYFRAME_EDGE_MIN_SECONDS, (end - start) * KEYFRAME_EDGE_RATIO)
+    lo, hi = start + margin, end - margin
+    inside = [m for m in (marks or []) if lo - 1e-3 <= m <= hi + 1e-3]
+    if inside:
+        return min(inside, key=lambda m: abs(m - mid))
+    return mid
+
+
+def _cover_prune_old():
+    """清掉 COVER_KEEP_DAYS 天没再命中的封面缓存。"""
+    cutoff = time.time() - COVER_KEEP_DAYS * 86400
+    try:
+        names = os.listdir(COVER_DIR)
+    except OSError:
+        return
+    for fn in names:
+        if not fn.lower().endswith(".jpg"):
+            continue
+        p = os.path.join(COVER_DIR, fn)
+        try:
+            st = os.stat(p)
+            if max(st.st_mtime, st.st_atime) < cutoff:
+                os.remove(p)
+        except OSError:
+            continue
+
+
+def cover_file(key):
+    """把 /ps/covers/<key>.jpg 的 key 映射成真实路径；非法或不存在的给空串。"""
+    if not _COVER_KEY_RE.match(key or ""):
+        return ""
+    path = os.path.join(COVER_DIR, key + ".jpg")
+    return path if os.path.isfile(path) else ""
+
+
+def render_segment_covers(path, segments, width=COVER_WIDTH, cancel=None, timeout=None):
+    """为每个镜头导出一张 JPEG 封面，返回 {ok, count, failed, covers, ffmpeg}。
+
+    covers 每项：{index, start, end, time, key, url, cached}，url 形如 /ps/covers/<key>.jpg。
+    没有 ffmpeg 时返回 {ok: False, error}，调用方要能退回 PyAV 取图路径。
+    """
+    ffmpeg, _probe = _ffmpeg_tools()
+    if not ffmpeg:
+        return {"ok": False, "code": "no-ffmpeg", "error": "未找到 ffmpeg，请设置 KEDOU_FFMPEG 或改用 /ps/video/keyframes"}
+    try:
+        width = int(width)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "宽度必须是整数"}
+    if width < 16 or width > THUMB_MAX_SIDE:
+        return {"ok": False, "error": "宽度必须在 16 到 %d 之间" % THUMB_MAX_SIDE}
+    if not isinstance(segments, list) or not segments:
+        return {"ok": False, "error": "至少需要一个镜头区间"}
+    if len(segments) > KEYFRAME_LIMIT:
+        return {"ok": False, "error": "镜头数超过 %d 上限" % KEYFRAME_LIMIT}
+
+    windows = []
+    for index, segment in enumerate(segments):
+        if not isinstance(segment, dict):
+            return {"ok": False, "error": "第 %d 段必须是对象" % (index + 1)}
+        try:
+            start = float(segment["start"])
+            end = float(segment["end"])
+        except (KeyError, TypeError, ValueError):
+            return {"ok": False, "error": "第 %d 段缺少合法的 start/end" % (index + 1)}
+        if not math.isfinite(start) or not math.isfinite(end) or end <= start or start < 0:
+            return {"ok": False, "error": "第 %d 段区间非法" % (index + 1)}
+        windows.append((index, start, end))
+
+    deadline = time.monotonic() + float(timeout) if timeout is not None else None
+    # ffprobe 只读索引，比解码快得多；拿不到就退回 PyAV 的 I 帧表（结果一样，慢一点）。
+    marks = _ffprobe_keyframes(path)
+    if not marks:
+        try:
+            marks, _scanned = _cached_keyframe_metrics(
+                path, max(end for _index, _start, end in windows))
+        except Exception:                               # noqa: BLE001
+            marks = []
+
+    try:
+        os.makedirs(COVER_DIR, exist_ok=True)
+    except OSError as exc:
+        return {"ok": False, "error": "封面目录不可写：%s" % exc}
+
+    covers = []
+    pending = []
+    for index, start, end in windows:
+        moment = _pick_cover_moment(start, end, marks)
+        key = _cover_key(path, moment, width)
+        dst = os.path.join(COVER_DIR, key + ".jpg")
+        cached = os.path.isfile(dst)
+        covers.append({"index": index, "start": start, "end": end, "time": round(moment, 3),
+                       "key": key, "url": "/ps/covers/%s.jpg" % key, "cached": cached})
+        if not cached:
+            pending.append((dst, moment))
+
+    if pending:
+        workers = max(1, min(COVER_WORKERS, len(pending)))
+
+        def worker(job):
+            dst, moment = job
+            if cancel is not None and cancel.is_set():
+                return False
+            if deadline is not None and time.monotonic() > deadline:
+                return False
+            ok = _render_cover(path, moment, width, dst)
+            if not ok and os.path.isfile(dst):
+                try:
+                    os.remove(dst)                      # 半截文件不能留在缓存里
+                except OSError:
+                    pass
+            return ok
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(worker, pending))
+        if cancel is not None and cancel.is_set():
+            return {"ok": False, "error": "封面导出已取消"}
+        if deadline is not None and time.monotonic() > deadline:
+            return {"ok": False, "error": "封面导出超时"}
+
+    failed = sum(1 for item in covers
+                 if not os.path.isfile(os.path.join(COVER_DIR, item["key"] + ".jpg")))
+    return {"ok": True, "count": len(covers), "failed": failed, "covers": covers,
+            "ffmpeg": os.path.basename(ffmpeg)}
 
 
 # ---------------------------------------------------------------- 音频波形

@@ -42,7 +42,7 @@ def state(videos=None, audios=None, mode="video", **kw):
            "audios": [] if audios is None else audios, "picked_videos": [], "picked_audios": [],
            "select": False, "batch": False, "cursor": 0, "output_mode": mode,
            "frame_options": {"start_frame": 0, "max_frames": 16,
-                             "frame_step": 1, "max_side": 512}}
+                             "frame_step": 1, "max_side": 512, "frame_align": "", "size_align": 0}}
     out.update(kw)
     return out
 
@@ -166,9 +166,10 @@ class AVLoaderTests(unittest.TestCase):
         self.assertFalse(parsed["select"])
         self.assertFalse(parsed["batch"])
         self.assertFalse(parsed["video_audio"])
-        self.assertEqual(self.nodes.av_state.AV_SLOTS, 8)
-        self.assertEqual(self.nodes.av_state.AV_ITEM_LIMIT, 500)
-        self.assertEqual(self.nodes.av_state.AV_OUTPUT_SLOTS, 32)
+        self.assertEqual(self.nodes.av_state.AV_ITEM_LIMIT, 0)
+        self.assertEqual(self.nodes.av_state.AV_OUTPUT_SLOTS, 64)
+        self.assertEqual(self.nodes.av_state.AV_SLOTS,
+                         self.nodes.av_state.AV_OUTPUT_SLOTS // 4)
         with self.assertRaisesRegex(ValueError, "v=2"):
             self.nodes.av_state.parse_av_state({"v": 1})
         with self.assertRaisesRegex(ValueError, "JSON"):
@@ -303,18 +304,56 @@ class AVLoaderTests(unittest.TestCase):
         self.assertIn("找不到文件", self.nodes.KedouAVLoader.VALIDATE_INPUTS(
             json.dumps(state([item("missing.mp4")]))))
 
-    def test_lists_deduplicate_and_cap_at_500_in_order(self):
+    def test_lists_deduplicate_and_keep_every_item_in_order(self):
         videos = [item("v%d.mp4" % index) for index in range(501)]
         videos.insert(3, item("v1.mp4"))
         parsed = self.nodes.av_state.parse_av_state(state(videos))
-        self.assertEqual(len(parsed["videos"]), 500)
+        self.assertEqual(len(parsed["videos"]), 501)
         self.assertEqual([entry["filename"] for entry in parsed["videos"]],
-                         ["v%d.mp4" % index for index in range(500)])
+                         ["v%d.mp4" % index for index in range(501)])
         parsed = self.nodes.av_state.parse_av_state(state(
             audios=[item("voice.wav"), None, item("voice.wav"),
                     item("clip.mp4", extract=True), item("clip.mp4", extract=True)]))
         self.assertEqual([entry["id"] for entry in parsed["audios"]],
                          ["input|voice.wav", "input|clip.mp4"])
+
+    def test_item_count_is_not_capped_for_long_video_segments(self):
+        videos = [item("seg%04d.mp4" % index) for index in range(1200)]
+        parsed = self.nodes.av_state.parse_av_state(state(videos, batch=True))
+        self.assertEqual(len(parsed["videos"]), 1200)
+        self.assertEqual(len(parsed["effective_videos"]), 1200)
+
+    def test_precise_flag_defaults_off_and_survives_parsing(self):
+        parsed = self.nodes.av_state.parse_av_state(state([item("clip.mp4", trim_start=1, trim_end=2)]))
+        self.assertIs(parsed["videos"][0]["precise"], False)
+        precise_item = item("clip.mp4", trim_start=1, trim_end=2)
+        precise_item["precise"] = True
+        parsed = self.nodes.av_state.parse_av_state(state([precise_item]))
+        self.assertIs(parsed["videos"][0]["precise"], True)
+        bad = item("clip.mp4")
+        bad["precise"] = "yes"
+        with self.assertRaises(ValueError):
+            self.nodes.av_state.parse_av_state(state([bad]))
+
+    def test_precise_flag_reaches_trimmed_video(self):
+        loader = self.nodes.KedouAVLoader()
+        precise_item = item("clip.mp4", trim_start=1, trim_end=2)
+        precise_item["precise"] = True
+        seen = []
+
+        def trimmed(path, trim_start=0, trim_end=None, precise=False):
+            seen.append(precise)
+            return {"ok": True, "path": "%s|%s-%s" % (path, trim_start, trim_end)}
+
+        with patch.dict(sys.modules, {"comfy_api.latest": self.video_module()}), \
+                patch.object(self.nodes.media, "trimmed_video", side_effect=trimmed):
+            loader._load(state([precise_item]))
+        self.assertEqual(seen, [True])
+        seen.clear()
+        with patch.dict(sys.modules, {"comfy_api.latest": self.video_module()}), \
+                patch.object(self.nodes.media, "trimmed_video", side_effect=trimmed):
+            loader._load(state([item("clip.mp4", trim_start=1, trim_end=2)]))
+        self.assertEqual(seen, [False])
 
     def test_output_layout_four_mode_switch_combinations_and_batch(self):
         raw = state([item("clip.mp4"), item("second.mp4")],
@@ -371,7 +410,7 @@ class AVLoaderTests(unittest.TestCase):
         empty_batch = dict(empty, batch=True, current_pair={"video": None, "audio": None})
         self.assertEqual(self.nodes.av_state.output_layout(empty_batch), [])
 
-    def test_500_item_batch_keeps_full_queue_while_normal_layout_caps_at_eight(self):
+    def test_batch_keeps_full_queue_while_normal_layout_follows_port_count(self):
         videos = [item("v%d.mp4" % index) for index in range(500)]
         audios = [item("a%d.wav" % index) for index in range(500)]
         batch = self.nodes.av_state.parse_av_state(state(videos, audios, batch=True, cursor=499))
@@ -381,17 +420,18 @@ class AVLoaderTests(unittest.TestCase):
         self.assertEqual(batch["current_pair"]["video"]["filename"], "v499.mp4")
         self.assertEqual(batch["current_pair"]["audio"]["filename"], "a499.wav")
         self.assertEqual(self.nodes.av_state.output_layout(batch), ["video_1", "audio_1"])
+        slots = self.nodes.av_state.AV_SLOTS
         normal = self.nodes.av_state.parse_av_state(state(videos, audios))
-        self.assertEqual(normal["pair_count"], 8)
+        self.assertEqual(normal["pair_count"], slots)
         layout = self.nodes.av_state.output_layout(normal)
-        self.assertEqual(layout, (["video_%d" % index for index in range(1, 9)]
-                                  + ["audio_%d" % index for index in range(1, 9)]))
-        self.assertEqual(len(layout), 16)
+        self.assertEqual(layout, (["video_%d" % index for index in range(1, slots + 1)]
+                                  + ["audio_%d" % index for index in range(1, slots + 1)]))
+        self.assertEqual(len(layout), slots * 2)
         loader = self.nodes.KedouAVLoader()
         with patch.object(self.nodes, "_av_input_path", side_effect=lambda entry: entry["filename"]), \
                 patch.dict(sys.modules, {"comfy_api.latest": self.video_module()}):
             out = loader._load(state(videos, batch=True, cursor=499))
-        self.assertEqual(len(out), 32)
+        self.assertEqual(len(out), self.nodes.av_state.AV_OUTPUT_SLOTS)
         self.assertEqual(out[0], ("video", "v499.mp4"))
         self.assertTrue(all(value is None for value in out[1:]))
 
@@ -459,7 +499,7 @@ class AVLoaderTests(unittest.TestCase):
 
     def test_frame_parameter_validation_and_current_video_requirement(self):
         for key, value in (("max_frames", 129), ("frame_step", 61), ("max_side", 2049),
-                           ("start_frame", 100001), ("max_frames", 0), ("frame_step", 0),
+                           ("start_frame", 100001), ("max_frames", -1), ("frame_step", 0),
                            ("start_frame", -1), ("max_frames", 1.5), ("max_frames", True)):
             opts = dict(self.nodes.av_state.DEFAULT_FRAME_OPTIONS, **{key: value})
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
@@ -468,6 +508,10 @@ class AVLoaderTests(unittest.TestCase):
         original = dict(self.nodes.av_state.DEFAULT_FRAME_OPTIONS, max_side=0)
         self.assertEqual(self.nodes.av_state.parse_av_state(
             state([item("clip.mp4")], mode="frames", frame_options=original))["frame_options"]["max_side"], 0)
+        # max_frames = 0 表示不限制，取满整个裁剪窗口（长片段由解码时的内存估算拦截）。
+        unlimited = dict(self.nodes.av_state.DEFAULT_FRAME_OPTIONS, max_frames=0)
+        self.assertEqual(self.nodes.av_state.parse_av_state(
+            state([item("clip.mp4")], mode="frames", frame_options=unlimited))["frame_options"]["max_frames"], 0)
         with self.assertRaisesRegex(ValueError, "frames mode requires"):
             self.nodes.av_state.parse_av_state(state(audios=[item("voice.wav")], mode="frames"))
         with self.assertRaisesRegex(ValueError, "frames mode requires"):
@@ -487,13 +531,13 @@ class AVLoaderTests(unittest.TestCase):
                     "waveform": FakeWaveform(1), "sample_rate": 44100, "path": path}):
             out = loader._load(state([item("clip.mp4"), item("second.mp4")], [item("voice.wav")]))
         self.assertIsInstance(out, tuple)
-        self.assertEqual(len(out), 32)
+        self.assertEqual(len(out), self.nodes.av_state.AV_OUTPUT_SLOTS)
         self.assertEqual(out[0], ("video", str(self.input / "clip.mp4")))
         self.assertEqual(out[1], ("video", str(self.input / "second.mp4")))
         self.assertEqual(out[2]["path"], str(self.input / "voice.wav"))
         self.assertTrue(all(value is None for value in out[3:]))
 
-    def test_normal_output_caps_at_eight_groups(self):
+    def test_normal_output_follows_port_count_without_artificial_cap(self):
         loader = self.nodes.KedouAVLoader()
         videos = []
         audios = []
@@ -511,25 +555,26 @@ class AVLoaderTests(unittest.TestCase):
                     patch.object(self.nodes, "_load_audio", side_effect=lambda path, memory_limit=None, **_kw: {
                         "waveform": FakeWaveform(1), "sample_rate": 8000, "path": path}):
                 out = loader._load(state(videos, audios, video_audio=video_audio))
-            self.assertEqual(len(out), 32)
+            self.assertEqual(len(out), self.nodes.av_state.AV_OUTPUT_SLOTS)
+            slots = min(self.nodes.av_state.AV_SLOTS, len(videos))
             expected = []
-            for index in range(8):
+            for index in range(slots):
                 expected.append(("video", str(self.input / videos[index]["filename"])))
                 if video_audio:
                     expected.append(str(self.input / videos[index]["filename"]))
-            expected.extend(str(self.input / entry["filename"]) for entry in audios[:8])
+            expected.extend(str(self.input / entry["filename"]) for entry in audios[:slots])
             actual = [value["path"] if isinstance(value, dict) else value
                       for value in out[:len(expected)]]
             self.assertEqual(actual, expected)
             self.assertTrue(all(value is None for value in out[len(expected):]))
 
-    def test_normal_audio_only_groups_return_audio_first_and_32_items(self):
+    def test_normal_audio_only_groups_return_audio_first_and_full_contract(self):
         loader = self.nodes.KedouAVLoader()
         with patch.object(self.nodes, "_audio_memory_estimate", return_value=1), \
                 patch.object(self.nodes, "_load_audio", side_effect=lambda path, memory_limit=None, **_kw: {
                     "waveform": FakeWaveform(1), "sample_rate": 8000, "path": path}):
             out = loader._load(state(audios=[item("voice.wav"), item("music.mp3")]))
-        self.assertEqual(len(out), 32)
+        self.assertEqual(len(out), self.nodes.av_state.AV_OUTPUT_SLOTS)
         self.assertEqual(out[0]["path"], str(self.input / "voice.wav"))
         self.assertEqual(out[1]["path"], str(self.input / "music.mp3"))
         self.assertTrue(all(value is None for value in out[2:]))
@@ -552,7 +597,7 @@ class AVLoaderTests(unittest.TestCase):
         audios = [item("voice.wav", trim_start=0.5, trim_end=1.5),
                   item("music.mp3", trim_start=2, trim_end=None)]
 
-        def trimmed(path, trim_start=0, trim_end=None):
+        def trimmed(path, trim_start=0, trim_end=None, precise=False):
             return {"ok": True, "path": "%s|%s-%s" % (path, trim_start, trim_end),
                     "copied": trim_start > 0}
 
@@ -573,8 +618,8 @@ class AVLoaderTests(unittest.TestCase):
                  trim_start=2.0, trim_end=None),
         ])
         self.assertEqual(trim_video.call_args_list, [
-            call(str(self.input / "clip.mp4"), trim_start=1.0, trim_end=2.0),
-            call(str(self.input / "second.mp4"), trim_start=3.0, trim_end=4.0),
+            call(str(self.input / "clip.mp4"), trim_start=1.0, trim_end=2.0, precise=False),
+            call(str(self.input / "second.mp4"), trim_start=3.0, trim_end=4.0, precise=False),
         ])
 
         raw = state(videos, audios, mode="frames", batch=True, cursor=1)
@@ -609,7 +654,7 @@ class AVLoaderTests(unittest.TestCase):
                 patch.object(self.nodes, "_load_audio", side_effect=lambda path, memory_limit=None, **_kw: {
                     "waveform": FakeWaveform(1), "sample_rate": 8000, "path": path}) as decode:
             out = loader._load(raw)
-        self.assertEqual(len(out), 32)
+        self.assertEqual(len(out), self.nodes.av_state.AV_OUTPUT_SLOTS)
         self.assertEqual(out[0], ("video", str(self.input / "second.mp4")))
         self.assertEqual(out[1]["path"], str(self.input / "music.mp3"))
         self.assertTrue(all(value is None for value in out[2:]))
@@ -820,13 +865,14 @@ class AVLoaderTests(unittest.TestCase):
         raw = state([item("clip.mp4", trim_start=1, trim_end=2)],
                     [item("voice.wav", trim_start=0.5, trim_end=1.5)], video_audio=True)
         with patch.dict(sys.modules, {"comfy_api.latest": self.video_module()}), \
-                patch.object(self.nodes.media, "trimmed_video", side_effect=lambda path, trim_start=0, trim_end=None: {
-                    "ok": True, "path": "%s|%s-%s" % (path, trim_start, trim_end)}), \
+                patch.object(self.nodes.media, "trimmed_video",
+                             side_effect=lambda path, trim_start=0, trim_end=None, precise=False: {
+                                 "ok": True, "path": "%s|%s-%s" % (path, trim_start, trim_end)}), \
                 patch.object(self.nodes, "_audio_memory_estimate", return_value=1) as estimate, \
                 patch.object(self.nodes, "_load_audio", side_effect=lambda path, **_kw: {
                     "waveform": FakeWaveform(1), "sample_rate": 8000, "path": path}) as decode:
             out = loader._load(raw)
-        self.assertEqual(len(out), 32)
+        self.assertEqual(len(out), self.nodes.av_state.AV_OUTPUT_SLOTS)
         self.assertEqual(out[0], ("video", str(self.input / "clip.mp4") + "|1.0-2.0"))
         self.assertEqual(out[1]["path"], str(self.input / "clip.mp4"))
         self.assertEqual(out[2]["path"], str(self.input / "voice.wav"))
@@ -1181,9 +1227,9 @@ class AVLoaderTests(unittest.TestCase):
 
     def test_node_mappings_static_contract_and_description(self):
         cls = self.nodes.KedouAVLoader
-        self.assertEqual(self.nodes.AV_SLOTS, 8)
+        self.assertEqual(self.nodes.AV_SLOTS, self.nodes.av_state.AV_SLOTS)
         self.assertIs(self.nodes.NODE_CLASS_MAPPINGS["KedouAVLoader"], cls)
-        self.assertEqual(cls.RETURN_TYPES, ("*",) * 32)
+        self.assertEqual(cls.RETURN_TYPES, ("*",) * self.nodes.av_state.AV_OUTPUT_SLOTS)
         expected_names = tuple(
             "%s_%d" % (kind, index)
             for index in range(1, self.nodes.av_state.AV_SLOTS + 1)
@@ -1193,7 +1239,7 @@ class AVLoaderTests(unittest.TestCase):
         self.assertIn("KedouImageLoader", self.nodes.NODE_CLASS_MAPPINGS)
         self.assertIn("KedouPromptBox", self.nodes.NODE_CLASS_MAPPINGS)
         description = cls.DESCRIPTION.lower()
-        for keyword in ("multi-select", "select", "batch", "8", "500", "32", "2gb",
+        for keyword in ("multi-select", "select", "batch", "unlimited", "64", "kedou_av_memory",
                         "video_audio", "trim_start", "trim_end", "keyframe", "re-encoding"):
             self.assertIn(keyword, description)
 
@@ -1248,8 +1294,121 @@ class AVLoaderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no frames"):
             self.nodes._video_frames(str(path), dict(opts, start_frame=99))
         with patch.object(self.nodes, "AV_MEMORY_LIMIT", 1024), \
-                self.assertRaisesRegex(ValueError, "2GB memory guard"):
+                self.assertRaisesRegex(ValueError, "memory guard"):
             self.nodes._video_frames(str(path), opts)
+        # 帧数对齐：8 帧素材按 4n+1 应截到 5 帧（(8-1)//4*4+1）
+        aligned = dict(opts, start_frame=0, frame_step=1, max_frames=0, frame_align="4n+1")
+        self.assertEqual(tuple(self.nodes._video_frames(str(path), aligned).shape)[0], 5)
+        # 上限按周期向上取整：设「最多 3 帧」+ 4n+1 → 实际给 5 帧，而不是截到 1 帧
+        capped = dict(opts, start_frame=0, frame_step=1, max_frames=3, frame_align="4n+1")
+        self.assertEqual(tuple(self.nodes._video_frames(str(path), capped).shape)[0], 5)
+        # 不够一个完整周期就明确报错，不静默返回 0 帧
+        with self.assertRaisesRegex(ValueError, "too small for"):
+            self.nodes._video_frames(str(path), dict(opts, start_frame=5, frame_step=1,
+                                                     max_frames=0, frame_align="17n+5"))
+        # 尺寸对齐：64x48 源按 max_side=30 得 30x22，对齐 8 后四舍五入到 32x24
+        small = dict(opts, start_frame=0, frame_step=1, max_frames=1, max_side=30)
+        self.assertEqual(tuple(self.nodes._video_frames(str(path), small).shape)[1:3], (22, 30))
+        aligned_size = dict(small, size_align=8)
+        self.assertEqual(tuple(self.nodes._video_frames(str(path), aligned_size).shape)[1:3], (24, 32))
+        # 对齐会严重改变比例时放弃对齐（16x12 对齐 16 会变 16x16，偏差 25%）
+        risky = dict(opts, start_frame=0, frame_step=1, max_frames=1, max_side=16, size_align=16)
+        self.assertEqual(tuple(self.nodes._video_frames(str(path), risky).shape)[1:3], (12, 16))
+
+    def test_vae_input_encodes_frames_to_latent_and_forces_size_align(self):
+        try:
+            import av
+            import numpy as np
+            import torch
+        except ImportError:
+            self.skipTest("av/numpy/torch unavailable")
+        path = self.input / "short.mp4"
+        try:
+            with av.open(str(path), "w") as container:
+                stream = container.add_stream("libx264", rate=8)
+                stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+                for index in range(8):
+                    arr = np.full((48, 64, 3), index * 25, dtype=np.uint8)
+                    frame = av.VideoFrame.from_ndarray(arr, format="rgb24")
+                    for packet in stream.encode(frame):
+                        container.mux(packet)
+                for packet in stream.encode():
+                    container.mux(packet)
+        except Exception as exc:
+            self.skipTest("cannot encode H.264 fixture: %s" % exc)
+
+        class FakeVAE:
+            downscale_ratio = 8
+
+            def __init__(self):
+                self.shapes = []
+
+            def encode(self, pixels):
+                n, h, w, _c = tuple(pixels.shape)
+                self.shapes.append((n, h, w))
+                return torch.zeros((n, 4, h // 8, w // 8), dtype=torch.float32)
+
+        opts = dict(self.nodes.av_state.DEFAULT_FRAME_OPTIONS, start_frame=0, frame_step=1,
+                    max_frames=1, max_side=30, size_align=0)
+        vae = FakeVAE()
+        # size_align=0 时接 VAE 也要按它的 downscale_ratio 对齐：30x22 → 32x24
+        result = self.nodes._video_frames(str(path), opts, vae=vae)
+        self.assertIsInstance(result, dict)
+        self.assertEqual(tuple(result["samples"].shape), (1, 4, 3, 4))
+        # 整段只调一次 encode：分块会丢时间上下文，因果 VAE 在块边界留接缝
+        self.assertEqual(vae.shapes, [(1, 24, 32)])
+        # 端口里放的就是 latent dict，不是 IMAGE 张量
+        with patch.object(self.nodes, "_av_input_path",
+                          side_effect=lambda entry: str(self.input / entry["filename"])):
+            out = self.nodes.KedouAVLoader()._load(
+                state([item("short.mp4")], mode="frames", frame_options=opts), vae=FakeVAE())
+        layout = self.nodes.av_state.output_layout(
+            self.nodes.av_state.parse_av_state(
+                state([item("short.mp4")], mode="frames", frame_options=opts)))
+        slot = layout.index("frames_1")
+        self.assertIsInstance(out[slot], dict)
+        self.assertEqual(tuple(out[slot]["samples"].shape), (1, 4, 3, 4))
+        # Wan 这类 downscale_ratio 是 (时间lambda, 高, 宽) 三元组，空间比例要取第 2 项
+        class WanVAE:
+            downscale_ratio = (lambda a: max(0, (a + 3) // 4), 8, 8)
+
+            def encode(self, pixels):
+                n, h, w, _c = tuple(pixels.shape)
+                return torch.zeros((1, 16, n, h // 8, w // 8), dtype=torch.float32)
+
+        wan = self.nodes._video_frames(str(path), opts, vae=WanVAE())
+        self.assertEqual(tuple(wan["samples"].shape), (1, 16, 1, 3, 4))
+
+    def test_size_align_accepts_vae_multiples_and_rejects_others(self):
+        for value in (0, 8, 16, 32, 64):
+            opts = dict(self.nodes.av_state.DEFAULT_FRAME_OPTIONS, size_align=value)
+            parsed = self.nodes.av_state.parse_av_state(
+                state([item("clip.mp4")], mode="frames", frame_options=opts))
+            self.assertEqual(parsed["frame_options"]["size_align"], value)
+        for bad in (1, 7, 12, 128, -8):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                self.nodes.av_state.parse_av_state(
+                    state([item("clip.mp4")], mode="frames",
+                          frame_options=dict(self.nodes.av_state.DEFAULT_FRAME_OPTIONS,
+                                             size_align=bad)))
+        self.assertEqual(self.nodes.av_state.DEFAULT_FRAME_OPTIONS["size_align"], 0)
+
+    def test_frame_align_accepts_supported_cycles_and_rejects_others(self):
+        for value in ("", "4n+1", "6n+1", "8n+1", "17n+5"):
+            opts = dict(self.nodes.av_state.DEFAULT_FRAME_OPTIONS, frame_align=value)
+            parsed = self.nodes.av_state.parse_av_state(
+                state([item("clip.mp4")], mode="frames", frame_options=opts))
+            self.assertEqual(parsed["frame_options"]["frame_align"], value)
+        for bad in ("4n", "5n+1", "wan", None, 4):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                self.nodes.av_state.parse_av_state(
+                    state([item("clip.mp4")], mode="frames",
+                          frame_options=dict(self.nodes.av_state.DEFAULT_FRAME_OPTIONS,
+                                             frame_align=bad)))
+        self.assertEqual(self.nodes.av_state.frame_align_cycle("4n+1"), (4, 1))
+        self.assertEqual(self.nodes.av_state.frame_align_cycle(""), (0, 0))
+        self.assertEqual(self.nodes.av_state.frame_align_cycle("bogus"), (0, 0))
+        self.assertEqual(self.nodes.av_state.DEFAULT_FRAME_OPTIONS["frame_align"], "")
 
 
 if __name__ == "__main__":

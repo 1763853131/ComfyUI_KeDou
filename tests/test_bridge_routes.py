@@ -52,6 +52,7 @@ class BridgeRoutesTests(unittest.IsolatedAsyncioTestCase):
                           lambda name, *_args: str(self.src) if name == "source.png" else None),
             patch.object(self.routes.media, "THUMB_DIR", str(self.thumbs)),
             patch.object(self.routes, "_thumb_pruned", True),
+            patch.object(self.routes, "_cover_pruned", True),
         ]
         for item in patches:
             item.start()
@@ -114,6 +115,54 @@ class BridgeRoutesTests(unittest.IsolatedAsyncioTestCase):
                 "/ps/apps/demo/graph", json={"values": {}}))
             self.assertEqual(status, 200)
             build.assert_called_once_with("demo", {})
+
+    async def test_covers_route_returns_fingerprinted_urls_and_serves_the_file(self):
+        video = Path(self.tmp.name) / "clip.mp4"
+        video.write_bytes(b"fake video")
+        covers_dir = Path(self.tmp.name) / "covers"
+        covers_dir.mkdir()
+        key = "a" * 40
+        (covers_dir / (key + ".jpg")).write_bytes(b"\xff\xd8jpeg-body")
+        payload = {"ok": True, "count": 1, "failed": 0, "ffmpeg": "ffmpeg.exe",
+                   "covers": [{"index": 0, "start": 0.0, "end": 2.0, "time": 1.0, "key": key,
+                               "url": "/ps/covers/%s.jpg" % key, "cached": False}]}
+        with patch.object(self.routes.media, "_resolve_media_file",
+                          lambda *_a, **_k: (str(video), False)), \
+                patch.object(self.routes.media, "render_segment_covers", lambda *_a, **_k: payload), \
+                patch.object(self.routes.media, "cover_file",
+                             lambda k: str(covers_dir / (k + ".jpg")) if k == key else ""):
+            status, _headers, body = await self.read(await self.client.post(
+                "/ps/video/covers",
+                json={"name": "clip.mp4", "segments": [{"start": 0, "end": 2}]}))
+            self.assertEqual(status, 200, body)
+            self.assertEqual(json.loads(body)["covers"][0]["url"], "/ps/covers/%s.jpg" % key)
+
+            status, headers, jpeg = await self.read(
+                await self.client.get("/ps/covers/%s.jpg" % key))
+            self.assertEqual(status, 200)
+            # URL 里带源文件指纹，内容一变 URL 就变，所以可以给长缓存。
+            self.assertIn("max-age=604800", headers.get("Cache-Control", ""))
+            self.assertEqual(jpeg, b"\xff\xd8jpeg-body")
+
+            # 非法 key（长度/字符不对）必须 404，不能穿透到目录外。
+            for bad in ("b" * 40, "../" + key, key + "x", ""):
+                status, _h, _b = await self.read(await self.client.get("/ps/covers/%s.jpg" % bad))
+                self.assertEqual(status, 404, bad)
+
+    async def test_covers_route_maps_missing_ffmpeg_to_501(self):
+        video = Path(self.tmp.name) / "clip.mp4"
+        video.write_bytes(b"fake video")
+        with patch.object(self.routes.media, "_resolve_media_file",
+                          lambda *_a, **_k: (str(video), False)), \
+                patch.object(self.routes.media, "render_segment_covers",
+                             lambda *_a, **_k: {"ok": False, "code": "no-ffmpeg",
+                                                "error": "未找到 ffmpeg"}):
+            status, _headers, body = await self.read(await self.client.post(
+                "/ps/video/covers",
+                json={"name": "clip.mp4", "segments": [{"start": 0, "end": 2}]}))
+            # 前端靠 501 + code 判断「该退回挑帧路径」，不能混成 400 参数错误。
+            self.assertEqual(status, 501)
+            self.assertEqual(json.loads(body)["code"], "no-ffmpeg")
 
     async def test_thumbnail_queue_limit_returns_429_and_releases_on_success(self):
         slots = threading.BoundedSemaphore(1)

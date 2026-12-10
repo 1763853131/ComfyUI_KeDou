@@ -13,11 +13,12 @@ import os
 import re
 import threading
 
-from . import apps, av_sets, compat, image_sets, media, pack, paths, segments, state, version
+from . import apps, av_sets, av_state, compat, image_sets, media, pack, paths, segments, state, version
 
 LOCALE_DIR = os.path.join(paths.PLUGIN_DIR, "locales")
 _thumb_pruned = False
 _waveform_pruned = False
+_cover_pruned = False
 # 缩略图 URL 只带 filename/subfolder/w，**不带内容指纹** —— 源图被同名覆盖
 # （上传时 overwrite=true 是常态）后 URL 一字不变。所以绝不能给 immutable：
 # 那会让浏览器永远不再回源，缩略图永远停在旧图（服务端 key 带 mtime 也没用，
@@ -31,6 +32,11 @@ _thumb_pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_p
 # 80 刚好覆盖面板一屏 80 格全部同时请求；第 81 个起直接 429，避免多屏/刷新风暴堆积。
 _THUMB_MAX_INFLIGHT = 80
 _thumb_slots = threading.BoundedSemaphore(_THUMB_MAX_INFLIGHT)
+# 封面导出走 ffmpeg 子进程，每个请求内部自己按 COVER_WORKERS 并行，外层再限 4 个
+# 并发请求，避免面板刚打开时把所有 CPU 抢光。
+_cover_pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="kedou-cover")
+# 封面 URL 带源文件指纹（key 里含 mtime+size），内容一变 URL 就变，可以放心长缓存。
+_COVER_CACHE_HEADER = {"Cache-Control": "public, max-age=604800"}
 _WAVEFORM_TIMEOUT = 120
 
 
@@ -429,6 +435,20 @@ def register(routes):
         # 文件名带源图指纹，内容变了 key 就变，可以放心让浏览器永久缓存
         return compat.web.FileResponse(dst, headers=_THUMB_CACHE_HEADER)
 
+    @routes.get("/ps/av/limits")
+    async def ps_av_limits(request):
+        """GET /ps/av/limits -> {ok, slots, output_slots, item_limit}
+
+        前端据此决定可见端口数与条目上限，避免前后端常量各写一份而脱节。
+        item_limit 为 0 表示不限制条数。
+        """
+        return compat.web.json_response({
+            "ok": True,
+            "slots": av_state.AV_SLOTS,
+            "output_slots": av_state.AV_OUTPUT_SLOTS,
+            "item_limit": av_state.AV_ITEM_LIMIT,
+        }, headers={"Cache-Control": "no-cache"})
+
     @routes.get("/ps/media/info")
     async def ps_media_info(request):
         """GET /ps/media/info?filename=&subfolder=&type=input|output -> 媒体元数据。"""
@@ -522,6 +542,53 @@ def register(routes):
         if not result.get("ok"):
             return compat.web.json_response(result, status=400)
         return compat.web.json_response(result, headers={"Cache-Control": "no-cache"})
+
+    @routes.post("/ps/video/covers")
+    async def ps_video_covers(request):
+        """POST /ps/video/covers {name, subfolder, tab, segments:[{start,end}], width?}
+        -> {ok, count, failed, covers:[{index,start,end,time,key,url,cached}], ffmpeg}
+
+        一次给出每段一张封面 JPEG，url 可以直接当 <img src> 用。走 ffmpeg 子进程，
+        比「先挑帧再逐张 /ps/thumb」少解一遍视频。没有 ffmpeg 时返回 501 + code=no-ffmpeg，
+        调用方应退回 /ps/video/keyframes + /ps/thumb。
+        """
+        global _cover_pruned
+        body = await _json_object(request)
+        if body is None:
+            return compat.web.json_response({"ok": False, "error": "请求 JSON 无效或不是对象"}, status=400)
+        src, _used = media._resolve_media_file(body.get("name"), body.get("subfolder"),
+                                               body.get("tab") or "input")
+        if not src:
+            return compat.web.json_response({"ok": False, "error": "文件不存在，或不在输入/输出目录内"},
+                                            status=404)
+        if not src.lower().endswith(media.MEDIA_EXTS["video"]):
+            return compat.web.json_response({"ok": False, "error": "不是视频文件"}, status=404)
+        if not _cover_pruned:
+            _cover_pruned = True
+            await asyncio.to_thread(media._cover_prune_old)
+        cancel = threading.Event()
+        try:
+            result = await asyncio.get_running_loop().run_in_executor(
+                _cover_pool, media.render_segment_covers, src, body.get("segments"),
+                body.get("width", media.COVER_WIDTH), cancel, _WAVEFORM_TIMEOUT)
+        except asyncio.CancelledError:
+            cancel.set()
+            raise
+        except Exception as exc:                           # noqa: BLE001
+            return compat.web.json_response({"ok": False, "error": "封面导出失败：%s" % exc},
+                                            status=500)
+        if not result.get("ok"):
+            status = 501 if result.get("code") == "no-ffmpeg" else 400
+            return compat.web.json_response(result, status=status)
+        return compat.web.json_response(result, headers={"Cache-Control": "no-cache"})
+
+    @routes.get("/ps/covers/{key}.jpg")
+    async def ps_cover_file(request):
+        """GET /ps/covers/<40位hex>.jpg —— 封面缓存文件，key 含源文件指纹，可长缓存。"""
+        path = media.cover_file(request.match_info.get("key", ""))
+        if not path:
+            return compat.web.Response(status=404)
+        return compat.web.FileResponse(path, headers=_COVER_CACHE_HEADER)
 
     @routes.post("/ps/video/segments/cache/clear")
     async def ps_video_segments_cache_clear(request):

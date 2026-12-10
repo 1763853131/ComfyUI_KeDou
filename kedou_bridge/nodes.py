@@ -403,7 +403,18 @@ def _duration_seconds(container, stream, av):
 
 
 def _memory_limit(memory_limit=None):
-    return AV_MEMORY_LIMIT if memory_limit is None else memory_limit
+    """本次可用预算。不传时按 AV_MEMORY_LIMIT，但再和当前可用内存取小。
+
+    AV_MEMORY_LIMIT 是进程启动时按可用内存算的；之后模型一加载，可用内存可能掉很多，
+    启动时定的预算就偏大了。显式传 memory_limit 的调用（批次累加用的「剩余预算」）不做二次收紧，
+    否则同一批里的预检和实扣会各算各的，差值失真。
+    """
+    if memory_limit is not None:
+        return memory_limit
+    available = media._available_memory()
+    if available is None:
+        return AV_MEMORY_LIMIT
+    return max(0, min(AV_MEMORY_LIMIT, available))
 
 
 def _audio_memory_estimate(path, memory_limit=None):
@@ -428,8 +439,8 @@ def _audio_memory_estimate(path, memory_limit=None):
             # 官方加载器会同时保留解码帧、cat 结果和 float32 转换结果，按三份峰值预算。
             estimate = duration * rate * channels * 4 * 3
             if estimate > limit:
-                raise ValueError("Kedou AV Loader: estimated audio memory %.2fGB exceeds the 2GB limit"
-                                 % (estimate / float(1024 ** 3)))
+                raise ValueError("Kedou AV Loader: estimated audio memory %.2fGB exceeds the %.2fGB limit"
+                                 % (estimate / float(1024 ** 3), limit / float(1024 ** 3)))
             return estimate
     except (OSError, TypeError, RuntimeError, av.error.FFmpegError) as exc:
         raise ValueError("Kedou AV Loader: cannot decode audio (%s): %s" % (path, exc)) from exc
@@ -484,13 +495,18 @@ def _load_audio(path, memory_limit=None, trim_start=0, trim_end=None):
         waveform = waveform[:, start_sample:end_sample]
     actual = _waveform_nbytes(waveform, estimate)
     if actual > limit:
-        raise ValueError("Kedou AV Loader: estimated audio memory %.2fGB exceeds the 2GB limit"
-                         % (actual / float(1024 ** 3)))
+        raise ValueError("Kedou AV Loader: estimated audio memory %.2fGB exceeds the %.2fGB limit"
+                         % (actual / float(1024 ** 3), limit / float(1024 ** 3)))
     return {"waveform": waveform.unsqueeze(0), "sample_rate": sample_rate}
 
 
-def _video_frames(path, options, memory_limit=None, trim_start=0, trim_end=None):
-    """按解码顺序取帧；trim 窗口内再应用 start_frame/step/max_frames。"""
+def _video_frames(path, options, memory_limit=None, trim_start=0, trim_end=None, vae=None):
+    """按解码顺序取帧；trim 窗口内再应用 start_frame/step/max_frames。
+
+    传了 vae 时返回 {"samples": latent}，否则返回 IMAGE 张量。
+    编码必须一次吃完所有帧——分块调用 vae.encode 会丢时间上下文，
+    因果 VAE（Wan）会在块边界留下接缝，所以这里宁可整段编码、超预算就报错。
+    """
     import numpy as np
     import torch
     import av
@@ -500,13 +516,31 @@ def _video_frames(path, options, memory_limit=None, trim_start=0, trim_end=None)
     trimmed = trim_start > 0 or trim_end is not None
     opts = options
     limit = _memory_limit(memory_limit)
+    vae_ratio = 0
+    if vae is not None:
+        raw_ratio = getattr(vae, "downscale_ratio", 0)
+        # Wan / Hunyuan 这类是 (时间压缩lambda, 高, 宽) 三元组，空间比例取第 2 项
+        if isinstance(raw_ratio, (tuple, list)):
+            raw_ratio = raw_ratio[1] if len(raw_ratio) >= 2 else 0
+        try:
+            vae_ratio = int(raw_ratio or 0)
+        except (TypeError, ValueError):
+            vae_ratio = 0
+        if vae_ratio < 1:
+            vae_ratio = 8
     if opts["start_frame"] > av_state.FRAME_LIMITS["start_frame"]:
         raise ValueError("Kedou AV Loader: start_frame exceeds limit %d"
                          % av_state.FRAME_LIMITS["start_frame"])
     selected = []
     index = 0
-    wanted = opts["max_frames"]
+    wanted = opts["max_frames"]          # 0 = 不限制，取满整个裁剪窗口
     step = opts["frame_step"]
+    align_div, align_mod = av_state.frame_align_cycle(opts.get("frame_align", ""))
+    if wanted and align_div:
+        # 上限向上取整到合法帧数：用户说「最多 16 帧」时给 17 帧（4n+1），
+        # 比按 16 再向下截到 13 帧更符合预期，也不白解那几帧。
+        cycles = -(-(wanted - align_mod) // align_div)
+        wanted = max(cycles, 1) * align_div + align_mod
     try:
         with av.open(path, mode="r") as container:
             stream = next((s for s in container.streams if s.type == "video"), None)
@@ -515,7 +549,8 @@ def _video_frames(path, options, memory_limit=None, trim_start=0, trim_end=None)
             # 源帧峰值含 RGB ndarray、PIL 副本和 float32 临时副本，不能只算一份 RGB。
             source_estimate = media._source_frame_memory(stream.width, stream.height)
             if source_estimate > limit:
-                raise ValueError("Kedou AV Loader: one decoded frame is too large for the 2GB memory guard")
+                raise ValueError("Kedou AV Loader: one decoded frame is too large for the %.2fGB memory guard"
+                                 % (limit / float(1024 ** 3)))
             origin = media.media_time_origin(container, stream, av)
             source_start = origin + trim_start
             source_end = origin + trim_end if trim_end is not None else None
@@ -544,7 +579,8 @@ def _video_frames(path, options, memory_limit=None, trim_start=0, trim_end=None)
                         break
                 source_estimate = media._source_frame_memory(frame.width, frame.height)
                 if source_estimate > limit:
-                    raise ValueError("Kedou AV Loader: one decoded frame is too large for the 2GB memory guard")
+                    raise ValueError("Kedou AV Loader: one decoded frame is too large for the %.2fGB memory guard"
+                                     % (limit / float(1024 ** 3)))
                 if index < opts["start_frame"]:
                     index += 1
                     continue
@@ -557,18 +593,43 @@ def _video_frames(path, options, memory_limit=None, trim_start=0, trim_end=None)
                              if opts["max_side"] > 0 else 1.0)
                     out_w = max(1, int(round(width * scale)))
                     out_h = max(1, int(round(height * scale)))
+                    size_align = opts.get("size_align") or 0
+                    if vae is not None:
+                        size_align = vae_ratio      # 接了 VAE 就以它的下采样率为准，手选值让位
+                    if size_align:
+                        # 四舍五入到倍数，不能用向下取整：512×220 按 32 向下取整会变 512×192，
+                        # 短边被压掉 13%，画面肉眼可见变形。
+                        aw = max(size_align, int(round(out_w / float(size_align))) * size_align)
+                        ah = max(size_align, int(round(out_h / float(size_align))) * size_align)
+                        # 对齐粒度相对短边太大时会严重改变比例（24→32 是 +33%）；
+                        # 偏差超过 5% 就不对齐，宁可让下游裁几像素，也不悄悄把画面拉变形。
+                        before = out_w / float(max(1, out_h))
+                        after = aw / float(max(1, ah))
+                        if abs(after - before) <= before * 0.05:
+                            out_w, out_h = aw, ah
                     planned = len(selected) + 1
-                    # 已选帧与最终 stack 同时存在，另留 float32 转换/归一化临时副本。
-                    output_estimate = (planned * 2 + 3) * out_w * out_h * 3 * 4
+                    # 中间只保留 uint8（PIL 解码本来就是 8bit，转 float32 不会多出精度），
+                    # 再加一份编码/输出用的 float32 和几帧转换临时。原来中间也存 float32，
+                    # 峰值是帧数据的两倍（列表一份 + stack 一份），原尺寸大帧必爆。
+                    if vae is not None:
+                        # 接 VAE：uint8 中间 + 整段 float32 + 累计 latent（按 16 通道估）
+                        cells = (out_w // vae_ratio) * (out_h // vae_ratio)
+                        per_frame = out_w * out_h * 3 * 5 + cells * 64
+                    else:
+                        per_frame = out_w * out_h * 3 * (1 + 4)
+                    output_estimate = planned * per_frame + out_w * out_h * 3 * 4 * 3
                     estimate = source_estimate + output_estimate
                     if estimate > limit:
-                        raise ValueError("Kedou AV Loader: estimated frame memory %.2fGB exceeds the 2GB limit"
-                                         % (estimate / float(1024 ** 3)))
+                        suggested = int(math.ceil(estimate / float(limit))) * step if limit > 0 else step
+                        raise ValueError(
+                            "Kedou AV Loader: estimated frame memory %.2fGB exceeds the %.2fGB limit "
+                            "(reduce max side or raise frame step to %d)"
+                            % (estimate / float(1024 ** 3), limit / float(1024 ** 3), suggested))
                     if im.size != (out_w, out_h):
                         resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS")
                         im = im.resize((out_w, out_h), resample)
-                    selected.append(np.asarray(im, dtype=np.float32) / 255.0)
-                    if len(selected) >= wanted:
+                    selected.append(np.asarray(im, dtype=np.uint8))
+                    if wanted and len(selected) >= wanted:
                         break
                 index += 1
     except ValueError:
@@ -578,7 +639,29 @@ def _video_frames(path, options, memory_limit=None, trim_start=0, trim_end=None)
     if not selected:
         raise ValueError("Kedou AV Loader: no frames decoded at start_frame=%d (check frame parameters)"
                          % opts["start_frame"])
-    return torch.from_numpy(np.stack(selected, axis=0))
+    if align_div:
+        # 全部帧模式或窗口不够时，向下截到合法帧数（多余的不是完整周期，模型会拒绝）。
+        keep = (len(selected) - align_mod) // align_div * align_div + align_mod
+        if keep <= 0:
+            raise ValueError("Kedou AV Loader: frame count %d is too small for %s alignment (needs at least %d)"
+                             % (len(selected), opts.get("frame_align", ""), align_div + align_mod))
+        if keep != len(selected):
+            selected = selected[:keep]
+    # 一次性预分配结果，逐帧归一并写入：不再走 list → np.stack 的整份复制。
+    height, width = selected[0].shape[:2]
+    stacked = np.empty((len(selected), height, width, 3), dtype=np.float32)
+    for position, frame_u8 in enumerate(selected):
+        np.divide(frame_u8, 255.0, out=stacked[position], casting="unsafe")
+    if vae is None:
+        return torch.from_numpy(stacked)
+    encoded = vae.encode(torch.from_numpy(stacked))
+    selected = None            # uint8 中间与 float32 整段都可释放，只留 latent
+    stacked = None
+    if isinstance(encoded, dict):
+        encoded = encoded.get("samples", encoded)
+    if not hasattr(encoded, "shape"):
+        raise ValueError("Kedou AV Loader: VAE returned an unexpected latent")
+    return {"samples": encoded}
 
 
 AV_STATIC_OUTPUT_NAMES = tuple(
@@ -589,7 +672,7 @@ AV_STATIC_OUTPUT_NAMES = tuple(
 
 
 class KedouAVLoader:
-    """蝌蚪音视频加载器：视频/音频各自多选，按可见语义端口输出最多八组。"""
+    """蝌蚪音视频加载器：视频/音频各自多选，按可见语义端口输出；条目数不限。"""
 
     CATEGORY = "kedou"
     FUNCTION = "load"
@@ -598,7 +681,10 @@ class KedouAVLoader:
 
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"media_state": ("STRING", {"default": "", "multiline": False})}}
+        return {"required": {"media_state": ("STRING", {"default": "", "multiline": False})},
+                # 接 VAE 时帧端口直接吐 LATENT（省掉下游 VAEEncode，输出只有 latent 大小）；
+                # 不接就是原来的 IMAGE。
+                "optional": {"vae": ("VAE",)}}
 
     @classmethod
     def IS_CHANGED(cls, media_state="", **_kw):
@@ -652,13 +738,13 @@ class KedouAVLoader:
             return av_state.public_error(str(exc))
         return True
 
-    def load(self, media_state=""):
+    def load(self, media_state="", vae=None):
         try:
-            return self._load(media_state)
+            return self._load(media_state, vae=vae)
         except ValueError as exc:
             raise ValueError(av_state.public_error(str(exc))) from exc
 
-    def _load(self, media_state=""):
+    def _load(self, media_state="", vae=None):
         state = av_state.parse_av_state(media_state)
         layout = av_state.output_layout(state)
         if state["batch"]:
@@ -683,7 +769,7 @@ class KedouAVLoader:
             except (OSError, ValueError):
                 audio_paths.append(None)
 
-        # 视频自带音频与纯音频统一预检，共享同一个 2GB 峰值预算。
+        # 视频自带音频与纯音频统一预检，共享同一个峰值预算。
         audio_jobs = []
         if state["video_audio"]:
             for index, (item, path) in enumerate(zip(video_items, video_paths), 1):
@@ -735,18 +821,25 @@ class KedouAVLoader:
             if state["output_mode"] == "video":
                 from comfy_api.latest import InputImpl
                 trimmed = media.trimmed_video(video_path, trim_start=item["trim_start"],
-                                              trim_end=item["trim_end"])
+                                              trim_end=item["trim_end"],
+                                              precise=item.get("precise", False))
                 if not trimmed.get("ok"):
                     raise ValueError("Kedou AV Loader: %s" % trimmed.get("error", "视频裁剪失败"))
                 values["video_%d" % index] = InputImpl.VideoFromFile(trimmed["path"])
             else:
-                frames = _video_frames(video_path, state["frame_options"],
-                                       memory_limit=AV_MEMORY_LIMIT - memory_used,
-                                       trim_start=item["trim_start"], trim_end=item["trim_end"])
-                frame_nbytes = int(frames.nbytes) if hasattr(frames, "nbytes") else 0
-                if frame_nbytes > AV_MEMORY_LIMIT - memory_used:
-                    raise ValueError("Kedou AV Loader: estimated frame memory %.2fGB exceeds the 2GB limit"
-                                     % (frame_nbytes / float(1024 ** 3)))
+                remaining = AV_MEMORY_LIMIT - memory_used
+                frame_kwargs = {"memory_limit": remaining, "trim_start": item["trim_start"],
+                                "trim_end": item["trim_end"]}
+                if vae is not None:
+                    frame_kwargs["vae"] = vae
+                frames = _video_frames(video_path, state["frame_options"], **frame_kwargs)
+                # 接 VAE 时 frames 是 {"samples": latent}，nbytes 取 latent 的
+                payload = frames.get("samples") if isinstance(frames, dict) else frames
+                frame_nbytes = int(getattr(payload, "nbytes", 0) or 0)
+                if frame_nbytes > remaining:
+                    raise ValueError("Kedou AV Loader: estimated frame memory %.2fGB exceeds the %.2fGB limit "
+                                     "(reduce max side or raise frame step)"
+                                     % (frame_nbytes / float(1024 ** 3), remaining / float(1024 ** 3)))
                 values["frames_%d" % index] = frames
                 memory_used += frame_nbytes
 
@@ -759,20 +852,23 @@ KedouAVLoader.DESCRIPTION = (
     "Multi-select videos and audio independently into visible semantic output ports within a "
     "%d-slot static return contract. Normal "
     "mode emits up to %d video/audio groups; Batch mode queues one cursor-indexed group at a "
-    "time and supports up to %d stored items. Select outputs picked items in click order; "
+    "time and stores an unlimited number of items, so long videos split into segments "
+    "queue through the first output port without any count ceiling. Select outputs picked items in click order; "
     "an empty selection produces no output (all return slots are None). Video mode emits VIDEO; frames mode "
-    "emits an IMAGE batch decoded in order. Enable video_audio to also decode each video's "
+    "emits an IMAGE batch decoded in order, or LATENT when the optional vae input is connected "
+    "(frames are aligned to the vae downscale ratio automatically). Enable video_audio to also decode each video's "
     "embedded audio track with the same trim window; videos without an audio stream emit "
     "None on that port. A video in the audio list still requires extract_audio=true. All "
-    "audio (embedded and standalone) is preflighted together and shares one cumulative 2GB "
-    "guard with retained frame bytes. Frame limits: start frame 100000, 128 frames, step 60, "
+    "audio (embedded and standalone) is preflighted together and shares one cumulative "
+    "memory guard with retained frame bytes; the guard follows available RAM and can be "
+    "pinned with the KEDOU_AV_MEMORY environment variable. Frame limits: start frame 100000, 128 frames, step 60, "
     "max side 2048. Each video/audio item supports trim_start seconds and trim_end seconds "
     "(null = through the end; start inclusive, end exclusive). Audio is sliced at exact "
     "sample positions after the official full decode; frames are filtered by timestamp inside "
     "the trim window before start_frame/frame_step/max_frames apply. Video output uses a "
     "cached PyAV stream copy without re-encoding; seek and cut boundaries are "
     "keyframe-approximate, and unsupported cuts return a Chinese error."
-    % (av_state.AV_OUTPUT_SLOTS, av_state.AV_SLOTS, av_state.AV_ITEM_LIMIT)
+    % (av_state.AV_OUTPUT_SLOTS, av_state.AV_SLOTS)
 )
 
 

@@ -9,16 +9,47 @@ import re
 
 VIDEO_EXTS = (".mp4", ".mov", ".webm", ".avi", ".mkv", ".m4v", ".ogv")
 AUDIO_EXTS = (".mp3", ".wav", ".ogg", ".m4a", ".flac", ".aac", ".opus")
-AV_SLOTS = 8
-AV_ITEM_LIMIT = 500
-AV_OUTPUT_SLOTS = 32
+def _positive_int_env(name, default):
+    """读取正整数环境变量；缺失或非法时回退到 default。"""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
+# 静态返回契约的端口总数。每组占 4 个端口名（video / frames / video_audio / audio），
+# 因此并行组数由端口数推导，不再单独设人工上限。端口总数可用环境变量调大。
+AV_OUTPUT_SLOTS = _positive_int_env("KEDOU_AV_OUTPUT_SLOTS", 64)
+AV_PORT_KINDS = 4
+AV_SLOTS = max(1, AV_OUTPUT_SLOTS // AV_PORT_KINDS)
+# 存储条目上限。0 表示不限制：分段后的长视频走批次模式逐组排队，
+# 条目数只影响排队长度，不该成为能力上限。
+AV_ITEM_LIMIT = 0
 DEFAULT_FRAME_OPTIONS = {
     "start_frame": 0,
     "max_frames": 16,
     "frame_step": 1,
     "max_side": 512,
+    "frame_align": "",
+    "size_align": 0,
 }
+# 帧数对齐：视频模型普遍要求「div*n + mod」帧（Wan/Hunyuan 4n+1、LTXV/Cosmos 8n+1、
+# Mochi 6n+1、H3 17n+5）。空串 = 不限制，保持旧工作流行为。
+FRAME_ALIGN_OPTIONS = {"": (0, 0), "4n+1": (4, 1), "6n+1": (6, 1),
+                       "8n+1": (8, 1), "17n+5": (17, 5)}
+# 输出尺寸对齐：VAE 的 downscale_ratio 是 8（SD/Flux/Wan）、16 或 32（LTXV），
+# 不对齐时下游 VAEEncode 会自己裁掉边缘几像素，比例被悄悄改掉。0 = 不限制（默认）。
+SIZE_ALIGN_OPTIONS = (0, 8, 16, 32, 64)
 FRAME_LIMITS = {"start_frame": 100000, "max_frames": 128, "frame_step": 60, "max_side": 2048}
+
+
+def frame_align_cycle(value):
+    """对齐周期 (div, mod)；不限制返回 (0, 0)。"""
+    return FRAME_ALIGN_OPTIONS.get(value, (0, 0))
 
 
 def _integer(value, name, minimum=0):
@@ -90,10 +121,13 @@ def _item(value, slot):
     if slot == "audio" and kind == "video" and not extract:
         raise ValueError("Kedou AV Loader: set extract_audio=true to use a video's audio track")
     trim_start, trim_end = _trim_seconds(value.get("trim_start", 0), value.get("trim_end"))
+    precise = value.get("precise", False)
+    if not isinstance(precise, bool):
+        raise ValueError("Kedou AV Loader: precise must be a boolean")
     source_id = "%s|%s" % (tab, filename)
     item = {"id": source_id, "source_id": source_id, "filename": filename, "tab": tab,
             "kind": kind, "extract_audio": extract,
-            "trim_start": trim_start, "trim_end": trim_end}
+            "trim_start": trim_start, "trim_end": trim_end, "precise": precise}
     if "segment_id" in value:
         segment_id = value.get("segment_id")
         if not isinstance(segment_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", segment_id):
@@ -103,8 +137,13 @@ def _item(value, slot):
     return item
 
 
+def _cap(items):
+    """按 AV_ITEM_LIMIT 截断；0 表示不限制，此时原样返回。"""
+    return items[:AV_ITEM_LIMIT] if AV_ITEM_LIMIT else list(items)
+
+
 def _items(value, slot):
-    """规范化一条多选列表：保持顺序、按 id 去重、最多 AV_ITEM_LIMIT 项。"""
+    """规范化一条多选列表：保持顺序、按 id 去重；AV_ITEM_LIMIT 为 0 时不限制条数。"""
     if not isinstance(value, list):
         raise ValueError("Kedou AV Loader: %s must be a list" % slot)
     out = []
@@ -115,7 +154,7 @@ def _items(value, slot):
             continue
         seen.add(item["id"])
         out.append(item)
-        if len(out) >= AV_ITEM_LIMIT:
+        if AV_ITEM_LIMIT and len(out) >= AV_ITEM_LIMIT:
             break
     return out
 
@@ -148,7 +187,7 @@ def _legacy_lists(raw, use_pairs=False):
     video = _item(raw.get("video"), "video")
     audio = _item(raw.get("audio"), "audio")
     if (use_pairs and (pair_videos or pair_audios)) or (video is None and audio is None):
-        return pair_videos[:AV_ITEM_LIMIT], pair_audios[:AV_ITEM_LIMIT]
+        return _cap(pair_videos), _cap(pair_audios)
     return ([video] if video is not None else [], [audio] if audio is not None else [])
 
 
@@ -191,7 +230,7 @@ def _legacy_pair_at(raw, cursor):
     pairs = raw.get("pairs")
     if not isinstance(pairs, list) or not pairs:
         raise ValueError("Kedou AV Loader: batch mode requires at least one pair")
-    if len(pairs) > AV_ITEM_LIMIT:
+    if AV_ITEM_LIMIT and len(pairs) > AV_ITEM_LIMIT:
         raise ValueError("Kedou AV Loader: pairs exceeds limit %d" % AV_ITEM_LIMIT)
     if cursor >= len(pairs):
         raise ValueError("Kedou AV Loader: cursor is outside pairs")
@@ -279,13 +318,24 @@ def parse_av_state(value) -> dict:
         raise ValueError("Kedou AV Loader: frame_options must be an object")
     opts = {}
     for name, default in DEFAULT_FRAME_OPTIONS.items():
+        if name == "frame_align":          # 字符串项，单独校验
+            continue
         opts[name] = _integer(raw_opts.get(name, default), "frame_options.%s" % name)
     for name, maximum in FRAME_LIMITS.items():
         if opts[name] > maximum:
             raise ValueError("Kedou AV Loader: frame_options.%s exceeds limit %d"
                              % (name, maximum))
-    if not opts["max_frames"] or not opts["frame_step"]:
-        raise ValueError("Kedou AV Loader: max_frames and frame_step must be positive")
+    align = raw_opts.get("frame_align", "")
+    if not isinstance(align, str) or align not in FRAME_ALIGN_OPTIONS:
+        raise ValueError("Kedou AV Loader: frame_options.frame_align is not a supported alignment")
+    opts["frame_align"] = align
+    if opts["size_align"] not in SIZE_ALIGN_OPTIONS:
+        raise ValueError("Kedou AV Loader: frame_options.size_align must be 0, 8, 16, 32 or 64")
+    # max_frames = 0 表示不限制，取满整个裁剪窗口（长片段由 nodes._video_frames 的
+    # 内存估算兜底拦截，预算随可用内存走）。负数与非正步长仍是错误。
+    if opts["max_frames"] < 0 or opts["frame_step"] < 1:
+        raise ValueError("Kedou AV Loader: max_frames must be zero or positive (0 = all frames), "
+                         "frame_step must be positive")
 
     batch = value.get("batch", False)
     if not isinstance(batch, bool):
@@ -419,13 +469,19 @@ _PUBLIC_ERROR_REGEX = (
     (r"^unsupported (video|audio) extension: (.+)$", r"不支持的 \1 扩展名：\2"),
     (r"^(.+) exceeds limit (\d+)$", r"\1 超过上限 \2"),
     (r"^no audio stream found: (.+)$", r"文件没有音频流：\1"),
-    (r"^estimated audio memory ([0-9.]+)GB exceeds the 2GB limit$", r"预计音频内存 \1GB，超过 2GB 上限"),
+    (r"^estimated audio memory ([0-9.]+)GB exceeds the ([0-9.]+)GB limit$",
+     r"预计音频内存 \1GB，超过 \2GB 上限"),
     (r"^cannot decode audio \((.*)\): (.*)$", r"音频解码失败（\1）：\2"),
     (r"^start_frame exceeds limit (\d+)$", r"start_frame 超过上限 \1"),
     (r"^no video stream found: (.+)$", r"文件没有视频流：\1"),
-    (r"^estimated frame memory ([0-9.]+)GB exceeds the 2GB limit$", r"预计视频帧内存 \1GB，超过 2GB 上限"),
+    (r"^estimated frame memory ([0-9.]+)GB exceeds the ([0-9.]+)GB limit(?: \(.+\))?$",
+     r"预计视频帧内存 \1GB，超过 \2GB 上限；可调小「长边上限」或加大「抽帧间隔」"),
+    (r"^one decoded frame is too large for the ([0-9.]+)GB memory guard$",
+     r"单帧解码内存超过 \1GB 上限"),
     (r"^cannot decode video \((.*)\): (.*)$", r"视频解码失败（\1）：\2"),
     (r"^no frames decoded at start_frame=(\d+) \(check frame parameters\)$", r"从第 \1 帧开始没有解出视频帧，请检查帧参数"),
+    (r"^frame count (\d+) is too small for (\S+) alignment \(needs at least (\d+)\)$",
+     r"帧数 \1 不足 \2 对齐要求，至少需要 \3 帧"),
 )
 
 
@@ -459,8 +515,11 @@ _PUBLIC_ERROR_REPLACEMENTS = (
     ("media_state must have v=2 and kind=av", "media_state 必须包含 v=2 和 kind=av"),
     ("output_mode must be video or frames", "output_mode 必须是 video 或 frames"),
     ("frame_options must be an object", "frame_options 必须是对象"),
+    ("frame_options.frame_align is not a supported alignment", "帧数对齐取值不支持"),
+    ("frame_options.size_align must be 0, 8, 16, 32 or 64", "尺寸对齐只能是 0 / 8 / 16 / 32 / 64"),
     ("%s exceeds limit %d", "%s 超过上限 %d"),
-    ("max_frames and frame_step must be positive", "max_frames 和 frame_step 必须大于 0"),
+    ("max_frames must be zero or positive (0 = all frames), frame_step must be positive",
+     "max_frames 必须为 0 或正数（0 = 全部帧），frame_step 必须大于 0"),
     ("batch must be a boolean", "batch 必须是布尔值"),
     ("video_audio must be a boolean", "video_audio 必须是布尔值"),
     ("select must be a boolean", "select 必须是布尔值"),
@@ -471,15 +530,12 @@ _PUBLIC_ERROR_REPLACEMENTS = (
     ("no audio stream found: %s", "文件没有音频流：%s"),
     ("cannot determine audio duration for memory guard", "无法确定音频时长，无法执行内存保护"),
     ("invalid audio sample rate or channel count", "音频采样率或声道数无效"),
-    ("estimated audio memory %.2fGB exceeds the 2GB limit", "预计音频内存 %.2fGB，超过 2GB 上限"),
     ("cannot decode audio (%s): %s", "音频解码失败（%s）：%s"),
     ("ComfyUI audio loader is unavailable", "ComfyUI 音频加载器不可用"),
     ("start_frame exceeds limit %d", "start_frame 超过上限 %d"),
     ("no video stream found: %s", "文件没有视频流：%s"),
     ("video stream has no time base for trim seek", "视频流缺少时间基，无法定位裁剪起点"),
     ("cannot determine decoded frame time for trim", "无法确定解码帧时间，无法应用时长裁剪"),
-    ("one decoded frame is too large for the 2GB memory guard", "单帧解码内存超过 2GB 上限"),
-    ("estimated frame memory %.2fGB exceeds the 2GB limit", "预计视频帧内存 %.2fGB，超过 2GB 上限"),
     ("cannot decode video (%s): %s", "视频解码失败（%s）：%s"),
     ("no frames decoded at start_frame=%d (check frame parameters)", "从第 %d 帧开始没有解出视频帧，请检查帧参数"),
 )
