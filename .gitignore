@@ -18,3 +18,8 @@ dist/
 
 # Visual Studio 装的可嵌入 Python 运行时（36MB，与插件无关）
 /Python/
+
+# 工作记忆（2026-12-09 用户定）：本地记录，不进 git / GitHub / 分发包。
+# 跨机器靠 Hindsight + 仓库外备份，不从仓库取记忆。
+.workbuddy/
+.workbuddy-ai/
