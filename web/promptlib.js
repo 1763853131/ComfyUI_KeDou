@@ -525,6 +525,8 @@ function sequencedCache(read) {
 const libStore = sequencedCache(() => api(""));
 const phraseStore = sequencedCache(() => api("/phrases"));
 const histStore = sequencedCache(() => api("/history"));
+// 视频用途的「运镜」快捷分组：走同源代理 → 媒体库 purpose=运镜（36 条专业运镜长提示词）
+const movesStore = sequencedCache(() => apiAbs(API + "?usage=" + encodeURIComponent("运镜")));
 // 图片排列存在词库目录（<vault>/.kedou/image_sets.json），词库面板里单独一组展示。
 const SETS_API = "/ps/image-sets";
 const SETS_GROUP = "__sets";
@@ -532,9 +534,10 @@ const setsStore = sequencedCache(() => apiAbs(SETS_API));
 const lib = (force) => libStore.load(force);
 const phraseLib = (force) => phraseStore.load(force);
 const historyLib = (force) => histStore.load(force);
+const movesLib = (force) => movesStore.load(force);
 const setsLib = (force) => setsStore.load(force);
 function libInvalidate() {
-  libStore.invalidate(); phraseStore.invalidate(); histStore.invalidate(); setsStore.invalidate();
+  libStore.invalidate(); phraseStore.invalidate(); histStore.invalidate(); movesStore.invalidate(); setsStore.invalidate();
 }
 // 图片加载器上的「排列」菜单增删后，词库面板里的同一份记录要跟着更新
 window.addEventListener("kedou:sets-changed", () => {
@@ -561,8 +564,11 @@ const libState = {
   promptCat: "",           // 语库分类（与用途叠加筛选）
   q: { prompts: "", phrases: "", history: "" },
   clearArmed: 0,
+  moveMode: false,         // 语库 tab 的「运镜」快捷分组（仅视频用途显示）
+  moves: [],
+  movesLoading: false,
 };
-let libData = { prompts: [], phrases: [], history: [], groups: [], categories: [], promptCategories: [], sets: [] };
+let libData = { prompts: [], phrases: [], history: [], groups: [], categories: [], promptCategories: [], sets: [], serverGrouped: false };
 let libErrors = { prompts: "", phrases: "", history: "", sets: "" };
 const USE_URL = { prompt: "/use", history: "/use", phrase: "/phrases/use" };
 
@@ -895,6 +901,30 @@ function insText(ta, entry) {
 function isSepChar(ch) {
   return /[\s,，、;；:：.!?。！？)\]）】]/.test(ch || "");
 }
+// 运镜预设：点选追加到末尾（用换行衔接），再点同一条移除；不替换已有提示词
+function toggleMoveEntry(ta, sync, entry) {
+  const body = String(entry.positive || "").trim();
+  if (!body) return "";
+  const store = insStore(ta);
+  const prev = insRec(ta, entry);
+  if (prev) {
+    const at = ta.value.indexOf(prev.t);
+    ta.value = ta.value.slice(0, at) + ta.value.slice(at + prev.t.length);
+    store.delete(String(entry.id));
+    try { ta.setSelectionRange(Math.min(at, ta.value.length), Math.min(at, ta.value.length)); ta.focus(); } catch (_) { /* ignore */ }
+    sync();
+    return "removed";
+  }
+  const cur = String(ta.value || "");
+  const sep = cur && !/\s$/.test(cur) ? "\n" : "";
+  const text = sep + body;
+  if (typeof ta.setRangeText === "function") ta.setRangeText(text, cur.length, cur.length, "end");
+  else ta.value = cur + text;
+  store.set(String(entry.id), { t: text, r: "" });
+  try { ta.focus(); } catch (_) { /* ignore */ }
+  sync();
+  return "inserted";
+}
 function toggleEntry(ta, sync, entry) {
   const body = String(entry.positive || entry.negative || "");
   if (!body) return "";
@@ -994,6 +1024,7 @@ function openLib(node, tab) {
   libState.setEditId = null;
   libState.phraseFormOpen = false;
   libState.clearArmed = 0;
+  libState.moveMode = false;
 
   libPanel = document.createElement("div");
   libPanel.className = "kd-plib";
@@ -1052,15 +1083,17 @@ function openLib(node, tab) {
   let reloadSeq = 0;
   let loc = { vault: "", source: "default", error: "" };
   let locEditing = false;
-  const SRC_LABEL = { env: "env var", config: "panel", setting: "settings file", default: "default" };
+  const SRC_LABEL = { env: "env var", config: "panel", setting: "settings file", default: "default", medialib: "媒体库" };
 
   // ---- 库位置：显示后端实际在读哪个目录，并能就地改 ----
   function showLoc() {
     locEditing = false;
+    const locked = loc.source === "medialib";
     locEl.innerHTML = `
-      <span class="kd-plib-vault${loc.error ? " kd-bad" : ""}" title="${esc(loc.error || loc.vault)}">${esc(loc.vault)}<i>${esc(t(SRC_LABEL[loc.source] || loc.source))}</i></span>
-      <button class="kd-pbox-btn">${t("Change folder")}</button>`;
-    locEl.querySelector("button").onclick = editLoc;
+      <span class="kd-plib-vault${loc.error ? " kd-bad" : ""}" title="${esc(loc.error || loc.vault)}">${esc(loc.vault)}<i>${esc(t(SRC_LABEL[loc.source] || loc.source))}</i></span>`
+      + (locked ? "" : `<button class="kd-pbox-btn">${t("Change folder")}</button>`);
+    const b = locEl.querySelector("button");
+    if (b) b.onclick = editLoc;
   }
   function editLoc() {
     locEditing = true;
@@ -1108,7 +1141,7 @@ function openLib(node, tab) {
     newBtn.hidden = libTab !== "phrases" || libState.phraseGroup === SETS_GROUP;
     const catIn = libPanel.querySelector(".kd-cat-input");
     if (catIn && catIn.dataset.kdCatTab !== libTab) catIn.remove();
-    newCatBtn.hidden = libTab === "history" || libState.phraseGroup === SETS_GROUP
+    newCatBtn.hidden = libTab !== "phrases" || libState.phraseGroup === SETS_GROUP
       || !!libPanel.querySelector(".kd-cat-input");
     clearBtn.hidden = libTab !== "history";
     qEl.placeholder = libTab === "phrases"
@@ -1180,6 +1213,7 @@ function openLib(node, tab) {
       categories: phrases.data ? (phrases.data.categories || []) : libData.categories,
       sets: sets.data ? (sets.data.items || []) : libData.sets,
       history: history.data ? (history.data.items || []) : libData.history,
+      serverGrouped: history.data ? !!history.data.server_grouped : libData.serverGrouped,
     };
     const nextErrors = {
       prompts: prompts.error ? serverError(prompts.error.message) : "",
@@ -1468,6 +1502,14 @@ function openLib(node, tab) {
         });
         bindCatMenu(b, "prompts", c, "");
       });
+      const useNow = pb.useSel.value;
+      if (["文生视频", "图生视频", "参考生视频"].indexOf(useNow) !== -1) {
+        add("运镜", !!libState.moveMode, () => {
+          libState.moveMode = !libState.moveMode;
+          if (libState.moveMode) { libState.movesLoading = true; paint(); loadMoves(); }
+          else paint();
+        }).title = "运镜提示词库（点选追加到末尾）";
+      }
       return;
     }
 
@@ -1541,8 +1583,72 @@ function openLib(node, tab) {
     } else paintHistory();
   }
 
+  async function loadMoves() {
+    libState.movesLoading = true;
+    try {
+      const d = await movesLib(false);
+      libState.moves = (d && d.items) || [];
+    } catch (e) {
+      libState.moves = [];
+      toast(t("Failed to load: {error}", { error: serverError(e && e.message ? e.message : String(e)) }), true);
+    }
+    libState.movesLoading = false;
+    if (libPanel) paint();
+  }
+
+  function paintMoves() {
+    const q = (libState.q.prompts || "").trim().toLowerCase();
+    if (libState.movesLoading && !(libState.moves || []).length) {
+      empty(t("Loading…"));
+      return;
+    }
+    let pool = (libState.moves || []).slice();
+    if (q) pool = pool.filter((e) => match(e, q));
+    if (!pool.length) {
+      empty(q ? t("Nothing matches this filter") : t("No prompts in this category yet"));
+      return;
+    }
+    const grid = document.createElement("div");
+    grid.className = "kd-lib-grid";
+    pool.forEach((e) => {
+      const row = document.createElement("div");
+      row.className = "kd-row" + (insText(pb.ta, e) ? " kd-used" : "");
+      row.dataset.id = e.id;
+      row.title = (e.positive || "").slice(0, 400);
+      row.innerHTML = `
+        <div class="kd-row-name"><span class="kd-name-t">${esc(e.name)}</span></div>
+        <div class="kd-row-prev">${esc((e.positive || "").slice(0, 80))}</div>`;
+      row.onclick = (ev) => {
+        ev.stopPropagation();
+        const res = toggleMoveEntry(pb.ta, pb.sync, e);
+        if (!res) return;
+        const label = e.name || "运镜";
+        if (res === "inserted") {
+          api("/use", { id: e.id, action: "insert", purpose: "运镜" }).catch(() => { /* 静默 */ });
+          e.uses = (e.uses || 0) + 1;
+          toast(t('Inserted "{name}"', { name: label }));
+        } else {
+          toast(t('Removed "{name}"', { name: label }));
+        }
+        row.classList.toggle("kd-used", res === "inserted");
+        pb.paintChips();
+      };
+      row.oncontextmenu = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openRowMenu(ev.clientX, ev.clientY, e, "prompt", refresh);
+      };
+      grid.appendChild(row);
+    });
+    listEl.appendChild(grid);
+  }
+
   function paintPrompts() {
     const use = pb.useSel.value;
+    if (libState.moveMode && ["文生视频", "图生视频", "参考生视频"].indexOf(use) !== -1) {
+      paintMoves();
+      return;
+    }
     const q = (libState.q.prompts || "").trim().toLowerCase();
     const all = (libData.prompts || []).filter((e) => (e.use_for || []).indexOf(use) !== -1);
     const pool = libState.promptCat
@@ -1994,7 +2100,8 @@ function openLib(node, tab) {
       if (!rows.length) { empty(t("Nothing matches this filter")); return; }
       rows.forEach((e) => grid.appendChild(renderHistGroup([e])));
     } else {
-      groupHistory(pool).forEach((g) => grid.appendChild(renderHistGroup(g)));
+      const groups = libData.serverGrouped ? pool.map((e) => [e]) : groupHistory(pool);
+      groups.forEach((g) => grid.appendChild(renderHistGroup(g)));
     }
     listEl.appendChild(grid);
   }
@@ -2352,6 +2459,7 @@ function buildPromptBox(node) {
     const usageWidget = uwNow();
     if (usageWidget) usageWidget.value = useSel.value;
     try { node.setDirtyCanvas(true, true); } catch (_) { /* ignore */ }
+    libState.moveMode = false;
     paintRefOptions();        // 换用途：引用下拉只留这个用途认的写法
     updateRefRow();
     paintChips();
@@ -2987,8 +3095,24 @@ function looksLikePrompt(text) {
   return true;
 }
 
+function runModelFromGraph(apiGraph) {
+  if (!apiGraph || typeof apiGraph !== "object") return "";
+  for (const key of Object.keys(apiGraph)) {
+    const node = apiGraph[key];
+    if (!node || typeof node !== "object") continue;
+    const ct = String(node.class_type || "");
+    const inp = node.inputs && typeof node.inputs === "object" ? node.inputs : {};
+    if (/CheckpointLoader|UNETLoader|LoadCheckpoint|DiffusionModelLoader/i.test(ct)) {
+      const v = inp.ckpt_name || inp.unet_name || inp.model_name || inp.model;
+      if (typeof v === "string" && v.trim()) return v.trim();
+    }
+  }
+  return "";
+}
+
 function captureRunPrompts(apiGraph) {
   const out = [];
+  const model = runModelFromGraph(apiGraph);
   const submitted = apiGraph && typeof apiGraph === "object"
     ? new Set(Object.keys(apiGraph).map(String)) : null;
   for (const node of ((app.graph && app.graph._nodes) || [])) {
@@ -3002,7 +3126,7 @@ function captureRunPrompts(apiGraph) {
       const key = String((apiInputs && typeof apiInputs.prompt_state === "string"
         ? apiInputs.prompt_state : (pw && pw.value)) || "").trim();
       const usage = apiInputs && typeof apiInputs.usage === "string" ? apiInputs.usage : pboxUsage(node);
-      if (key.length >= 4) out.push({ nodeId: Number(node.id), key, usage });
+      if (key.length >= 4) out.push({ nodeId: Number(node.id), key, usage, model });
       continue;
     }
     // 其它节点只收多行文本控件；参数/负向提示词在提交快照阶段就排除。
@@ -3015,7 +3139,7 @@ function captureRunPrompts(apiGraph) {
       if (apiInputs && Array.isArray(apiInputs[w.name])) continue;
       const key = String((apiInputs && typeof apiInputs[w.name] === "string"
         ? apiInputs[w.name] : w.value) || "").trim();
-      if (looksLikePrompt(key)) out.push({ nodeId: Number(node.id), key, usage: USAGES[0] });
+      if (looksLikePrompt(key)) out.push({ nodeId: Number(node.id), key, usage: USAGES[0], model });
     }
   }
   return out;
@@ -3024,10 +3148,12 @@ function captureRunPrompts(apiGraph) {
 function recordSnapshotPrompts(snapshot, onFail, only) {
   const seen = new Set();
   let posted = 0;
-  const post = (key, usage) => {
-    seen.add(key);
+  const post = (item) => {
+    seen.add(item.key);
     posted += 1;
-    fetch(API + "/history", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ positive: key, usage }) })
+    const body = { positive: item.key, usage: item.usage, node_id: item.nodeId, model: item.model || "" };
+    if (item.nodeId != null) body.draft_key = "comfyui:" + item.nodeId;
+    fetch(API + "/history", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then((res) => {
         if (!res.ok) throw new Error("HTTP " + res.status);
         return res.json();
@@ -3041,7 +3167,7 @@ function recordSnapshotPrompts(snapshot, onFail, only) {
   for (const item of snapshot || []) {
     // 只记本轮确实执行/命中的节点；ran 为空时宁可不记，也不把快照里的无关节点算进来。
     if (!only || !only.has(item.nodeId)) continue;
-    if (!seen.has(item.key)) post(item.key, item.usage);
+    if (!seen.has(item.key)) post(item);
   }
   return posted;
 }

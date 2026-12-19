@@ -41,6 +41,9 @@ import shutil
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 import zipfile
 
@@ -1552,6 +1555,313 @@ async def _run(fn, *args):
         return {"ok": False, "error": str(e) or e.__class__.__name__}
 
 
+# ── 媒体库（8791）同源代理适配层（2026-12-19，词库接入 P0-4）────────────────
+# ComfyUI 8188 不在 8791 的 CORS/可信 Origin 白名单里，前端只打同源 /ps/prompts*；
+# 这里用 urllib 转发到 8791 的 /api/*，把响应搬回旧 promptlib.js 认识的字段形状。
+# 旧磁盘 .kedou 的语库/历史不再读写（短词 phrases / 短词分类不在此层，仍留本地只读）。
+MEDIALIB_ENV = "KEDOU_MEDIALIB_URL"
+MEDIALIB_DEFAULT = "http://127.0.0.1:8791"
+
+
+def medialib_base():
+    return (os.environ.get(MEDIALIB_ENV) or MEDIALIB_DEFAULT).rstrip("/")
+
+
+def _ml_request(method, path, body=None, params=None, timeout=5.0):
+    """同步调用媒体库。永远返回 dict；连不上统一「媒体库未连接」。"""
+    q = {k: v for k, v in (params or {}).items() if v not in (None, "")}
+    url = medialib_base() + path + (("?" + urllib.parse.urlencode(q)) if q else "")
+    data = None
+    headers = {}
+    if body is not None:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            if not raw:
+                return {"ok": True}
+            out = json.loads(raw)
+            return out if isinstance(out, dict) else {"ok": False, "error": "媒体库返回异常"}
+    except urllib.error.HTTPError as e:
+        raw = ""
+        try:
+            raw = e.read().decode("utf-8", "replace")
+        except Exception:                           # noqa: BLE001
+            pass
+        try:
+            d = json.loads(raw) if raw else None
+            if isinstance(d, dict) and d.get("error"):
+                return {"ok": False, "error": str(d["error"])}
+        except Exception:                           # noqa: BLE001
+            pass
+        return {"ok": False, "error": "媒体库返回 HTTP %s" % e.code}
+    except Exception:                               # noqa: BLE001
+        return {"ok": False, "error": "媒体库未连接"}
+
+
+def _ml_epoch(ts, full=False):
+    try:
+        t = float(ts or 0)
+    except (TypeError, ValueError):
+        return str(ts or "")
+    if t <= 0:
+        return ""
+    return time.strftime("%Y-%m-%d %H:%M:%S" if full else "%Y-%m-%d", time.localtime(t))
+
+
+def _ml_prompt_detail(pid):
+    if pid in (None, ""):
+        return None
+    r = _ml_request("GET", "/api/prompts/%s" % urllib.parse.quote(str(pid), safe=""))
+    if r.get("ok") and isinstance(r.get("prompt"), dict):
+        return r["prompt"]
+    return None
+
+
+def _ml_old_prompt(it, detail=None):
+    p = detail if isinstance(detail, dict) else {}
+    purpose = str(p.get("purpose") or it.get("purpose") or "")
+    positive = p.get("prompt") if isinstance(p.get("prompt"), str) else ""
+    if positive == "":
+        positive = str(it.get("excerpt") or "")
+    models = p.get("models") if isinstance(p.get("models"), list) else it.get("models")
+    tags = p.get("tags") if isinstance(p.get("tags"), list) else it.get("tags")
+    return {
+        "id": str(it.get("id") if it.get("id") is not None else p.get("id") or ""),
+        "name": str(p.get("name") or it.get("name") or positive[:20]),
+        "type": "精选",
+        "category": "",
+        "dir": "",
+        "models": [str(x) for x in (models or [])],
+        "tags": [str(x) for x in (tags or [])],
+        "priority": 0,
+        "pinned": bool(it.get("favorite") or p.get("favorite")),
+        "enabled": True,
+        "uses": _to_int(it.get("uses") if it.get("uses") is not None else p.get("uses")),
+        "created": _ml_epoch(it.get("created_at") or p.get("created_at")),
+        "updated": _ml_epoch(it.get("updated_at") or p.get("updated_at")),
+        "positive": positive,
+        "negative": str(p.get("negative") if isinstance(p.get("negative"), str) else it.get("negative") or ""),
+        "description": str(p.get("notes") or it.get("notes") or ""),
+        "note": str(p.get("notes") or it.get("notes") or ""),
+        "use_for": [purpose] if purpose else ["文生图"],
+        "avoid": "",
+        "related": "",
+        "file": "",
+        "hash": "",
+        "purpose": purpose,
+    }
+
+
+def _ml_old_history(it, detail=None):
+    p = detail if isinstance(detail, dict) else {}
+    hid = str(it.get("id") if it.get("id") is not None else p.get("id") or "")
+    text = str(p.get("text") if isinstance(p.get("text"), str) else it.get("excerpt") or "")
+    purpose = str(p.get("purpose") or it.get("purpose") or "")
+    name = str(it.get("prompt_name") or text[:20] or "历史").replace("\n", " ")[:40]
+    return {
+        "id": "h." + hid,
+        "name": name,
+        "type": "历史",
+        "positive": text,
+        "negative": str(p.get("negative") or ""),
+        "use_for": [purpose] if purpose else ["文生图"],
+        "uses": _to_int(it.get("uses")) or 1,
+        "created": _ml_epoch(it.get("first_at") or p.get("first_at"), full=True),
+        "updated": _ml_epoch(it.get("last_at") or p.get("last_at"), full=True),
+        "hash": "",
+        "kind": "history",
+    }
+
+
+def _ml_list_prompts(params=None):
+    q = dict(params or {})
+    mp = {}
+    for k_src, k_dst in (("q", "q"), ("use", "purpose"), ("usage", "purpose"),
+                         ("purpose", "purpose"), ("category", "category"),
+                         ("model", "model"), ("tag", "tag"), ("project", "project")):
+        v = str(q.get(k_src) or "").strip()
+        if v:
+            mp[k_dst] = v
+    # 旧前端 `/ps/prompts` 不带 usage，取全量后按 use_for 客户端筛；显式带 use/usage 才在服务端筛
+    r = _ml_request("GET", "/api/prompts", params=mp)
+    if not r.get("ok"):
+        err = r.get("error") or "媒体库未连接"
+        return {"ok": False, "error": err, "items": [], "dirs": [], "types": [],
+                "categories": [], "count": 0, "vault": "媒体库（%s）" % medialib_base(),
+                "vault_source": "medialib"}
+    items = []
+    for it in (r.get("items") or []):
+        if not isinstance(it, dict):
+            continue
+        # 列表只有 excerpt；旧 promptlib.js 点选要整段正文，逐条取详情补全
+        detail = _ml_prompt_detail(it.get("id"))
+        items.append(_ml_old_prompt(it, detail))
+    return {"ok": True, "items": items, "dirs": [], "types": ["精选"], "categories": [],
+            "count": len(items), "vault": "媒体库（%s）" % medialib_base(),
+            "vault_source": "medialib"}
+
+
+def _ml_list_history(use="", q=""):
+    r = _ml_request("GET", "/api/prompt-history", params={"q": q, "sort": "new"})
+    if not r.get("ok"):
+        return {"ok": False, "error": r.get("error") or "媒体库未连接", "items": [],
+                "count": 0, "vault": "媒体库（%s）" % medialib_base(), "vault_source": "medialib"}
+    items = []
+    for it in (r.get("items") or []):
+        if not isinstance(it, dict):
+            continue
+        d = _ml_request("GET", "/api/prompt-history/%s" % urllib.parse.quote(str(it.get("id")), safe=""))
+        detail = d.get("item") if d.get("ok") and isinstance(d.get("item"), dict) else None
+        old = _ml_old_history(it, detail)
+        if use and use not in old["use_for"]:
+            continue
+        items.append(old)
+    return {"ok": True, "items": items, "count": len(items), "server_grouped": True,
+            "vault": "媒体库（%s）" % medialib_base(), "vault_source": "medialib"}
+
+
+def _ml_save_prompt(body):
+    b = body if isinstance(body, dict) else {}
+    old_id = str(b.get("id") or "").strip()
+    us = _usage_list(b.get("usage"))
+    if old_id:
+        if old_id.startswith("h."):
+            return {"ok": False, "error": "历史条目不能直接编辑"}
+        patch = {}
+        if "name" in b:
+            patch["name"] = str(b.get("name") or "")
+        if "positive" in b:
+            patch["prompt"] = str(b.get("positive") or "")
+        if "negative" in b:
+            patch["negative"] = str(b.get("negative") or "")
+        if us:
+            patch["purpose"] = us[0]
+        if "models" in b:
+            patch["models"] = b.get("models") or []
+        if "tags" in b:
+            patch["tags"] = b.get("tags") or []
+        if "pinned" in b:
+            patch["favorite"] = bool(b.get("pinned"))
+        if "note" in b or "description" in b:
+            patch["notes"] = str(b.get("note") if "note" in b else b.get("description") or "")
+        if not patch:
+            return {"ok": False, "error": "没有可保存的字段"}
+        r = _ml_request("PATCH", "/api/prompts/%s" % urllib.parse.quote(old_id, safe=""), patch)
+        if not r.get("ok"):
+            return {"ok": False, "error": r.get("error") or "保存失败"}
+        detail = _ml_prompt_detail(old_id)
+        return {"ok": True, "item": _ml_old_prompt({"id": old_id}, detail or patch)}
+    name = str(b.get("name") or "").strip()
+    positive = str(b.get("positive") or "").strip()
+    if not name or not positive:
+        return {"ok": False, "error": "短名和提示词正文不能为空"}
+    payload = {
+        "name": name,
+        "prompt": str(b.get("positive") or ""),
+        "negative": str(b.get("negative") or ""),
+        "purpose": us[0] if us else "",
+        "models": b.get("models") or [],
+        "tags": b.get("tags") or [],
+        "notes": str(b.get("note") or b.get("description") or ""),
+    }
+    r = _ml_request("POST", "/api/prompts", payload)
+    if not r.get("ok"):
+        return {"ok": False, "error": r.get("error") or "保存失败"}
+    pid = r.get("id")
+    detail = _ml_prompt_detail(pid) if pid is not None else None
+    return {"ok": True, "item": _ml_old_prompt({"id": pid, "name": name, "purpose": payload["purpose"]}, detail), "deduped": False}
+
+
+def _ml_use(old_id):
+    pid = str(old_id or "").strip()
+    if not pid:
+        return {"ok": False, "error": "条目不存在"}
+    if pid.startswith("h."):
+        hid = pid[2:]
+        d = _ml_request("GET", "/api/prompt-history/%s" % urllib.parse.quote(hid, safe=""))
+        item = d.get("item") if d.get("ok") and isinstance(d.get("item"), dict) else None
+        if item and item.get("prompt_id"):
+            try:
+                hid_num = int(hid)
+            except ValueError:
+                hid_num = 0
+            _ml_request("POST", "/api/prompts/%s/use" % item["prompt_id"], {
+                "source": "comfyui", "model": item.get("model") or "",
+                "purpose": item.get("purpose") or "", "action": "use",
+                "version": item.get("prompt_version") or 0, "history_id": hid_num,
+            })
+            return {"ok": True, "uses": _to_int(item.get("uses")) or 1}
+        return {"ok": True, "uses": _to_int((item or {}).get("uses")) or 1}
+    r = _ml_request("POST", "/api/prompts/%s/use" % urllib.parse.quote(pid, safe=""),
+                    {"source": "comfyui", "action": "use"})
+    if not r.get("ok"):
+        return {"ok": False, "error": r.get("error") or "使用计数失败"}
+    return {"ok": True, "uses": r.get("uses") or 0}
+
+
+def _ml_save_history(body):
+    b = body if isinstance(body, dict) else {}
+    positive = str(b.get("positive") or b.get("text") or "").strip()
+    if len(positive) < 4:
+        return {"ok": False, "error": "太短，不存历史"}
+    us = _usage_list(b.get("usage") or b.get("purpose"))
+    node_id = b.get("node_id")
+    draft_key = str(b.get("draft_key") or "").strip()
+    if not draft_key and node_id not in (None, ""):
+        draft_key = "comfyui:%s" % node_id
+    payload = {
+        "text": positive,
+        "negative": str(b.get("negative") or ""),
+        "model": str(b.get("model") or ""),
+        "purpose": us[0] if us else "",
+        "source": "comfyui",
+    }
+    if draft_key:
+        payload["draft_key"] = draft_key
+    if isinstance(b.get("meta"), dict) and b["meta"]:
+        payload["meta"] = b["meta"]
+    r = _ml_request("POST", "/api/prompt-history", payload)
+    if not r.get("ok"):
+        return {"ok": False, "error": r.get("error") or "记录历史失败"}
+    return {"ok": True, "id": r.get("id"), "grouped_by": r.get("grouped_by")}
+
+
+def _ml_delete_prompt(pid):
+    pid = str(pid or "").strip()
+    if not pid:
+        return {"ok": False, "error": "条目不存在"}
+    if pid.startswith("h."):
+        return _ml_delete_history(pid[2:])
+    r = _ml_request("DELETE", "/api/prompts/%s" % urllib.parse.quote(pid, safe=""))
+    return {"ok": bool(r.get("ok")), "error": r.get("error") or ""} if not r.get("ok") else {"ok": True}
+
+
+def _ml_delete_history(hid):
+    hid = str(hid or "").strip()
+    if hid.startswith("h."):
+        hid = hid[2:]
+    if not hid:
+        return {"ok": False, "error": "条目不存在"}
+    r = _ml_request("DELETE", "/api/prompt-history/%s" % urllib.parse.quote(hid, safe=""))
+    return {"ok": bool(r.get("ok")), "error": r.get("error") or ""} if not r.get("ok") else {"ok": True}
+
+
+def _ml_clear_history():
+    r = _ml_request("GET", "/api/prompt-history", params={"source": "comfyui", "sort": "new"})
+    if not r.get("ok"):
+        return {"ok": False, "error": r.get("error") or "媒体库未连接"}
+    removed = 0
+    for it in (r.get("items") or []):
+        if isinstance(it, dict) and it.get("id") is not None:
+            d = _ml_request("DELETE", "/api/prompt-history/%s" % it["id"])
+            if d.get("ok"):
+                removed += 1
+    return {"ok": True, "removed": removed}
+
+
 def register_routes(routes):
     """把 HTTP 接口挂到任意 aiohttp RouteTableDef 上（不是 app.router，那上面没有 .get/.post）。
 
@@ -1570,41 +1880,37 @@ def register_routes(routes):
 
     @routes.get("/ps/prompts")
     async def _list(request):
-        q = request.query
-        items = await _run(
-            list_prompts, q.get("type", ""), q.get("dir", ""), q.get("tag", ""),
-            q.get("model", ""), q.get("q", ""), q.get("use", ""))
-        return web.json_response(items)
+        # 2026-12-19：语库统一走媒体库（8791）同源代理；旧磁盘 .md 不再作为运行时数据源
+        result = await _run(_ml_list_prompts, dict(request.query))
+        return web.json_response(result, status=200 if result.get("ok") else 503)
 
     @routes.post("/ps/prompts/save")
     async def _save(request):
         body = await _body(request)
         if body is None:
             return web.json_response({"ok": False, "error": "bad json"}, status=400)
-        return web.json_response(await _run(save_prompt, body))
+        return web.json_response(await _run(_ml_save_prompt, body))
 
     @routes.post("/ps/prompts/history")
     async def _hist(request):
         body = await _body(request) or {}
-        result = await _run(
-            save_history, str(body.get("positive") or ""), body.get("usage"))
+        result = await _run(_ml_save_history, body)
         return web.json_response(result)
 
     @routes.get("/ps/prompts/history")
     async def _hist_list(request):
         q = request.query
-        result = await _run(list_history, q.get("use", ""), q.get("q", ""))
-        return web.json_response(result)
+        result = await _run(_ml_list_history, q.get("use", ""), q.get("q", ""))
+        return web.json_response(result, status=200 if result.get("ok") else 503)
 
     @routes.post("/ps/prompts/history/delete")
     async def _hist_del(request):
         body = await _body(request) or {}
-        return web.json_response(await _run(
-            delete_history, str(body.get("id") or "")))
+        return web.json_response(await _run(_ml_delete_history, str(body.get("id") or "")))
 
     @routes.post("/ps/prompts/history/clear")
     async def _hist_clear(request):
-        return web.json_response(await _run(clear_history))
+        return web.json_response(await _run(_ml_clear_history))
 
     # ── 词库（短词/标签） ──
     @routes.get("/ps/prompts/phrases")
@@ -1667,22 +1973,22 @@ def register_routes(routes):
     @routes.post("/ps/prompts/delete")
     async def _del(request):
         body = await _body(request) or {}
-        return web.json_response(await _run(
-            delete_prompt, str(body.get("id") or "")))
+        return web.json_response(await _run(_ml_delete_prompt, str(body.get("id") or "")))
 
     @routes.post("/ps/prompts/use")
     async def _use(request):
         body = await _body(request) or {}
-        return web.json_response(await _run(
-            bump_use, str(body.get("id") or "")))
+        return web.json_response(await _run(_ml_use, str(body.get("id") or "")))
 
     @routes.post("/ps/prompts/vault")
     async def _vault(request):
-        body = await _body(request)
-        if body is None or "path" not in body:
-            return web.json_response({"ok": False, "error": "bad json"}, status=400)
-        return web.json_response(await _run(
-            set_vault_config, str(body.get("path") or "")))
+        # 词库已统一由媒体库管理：不再切换本地 .md 目录，避免又分叉出第二套事实源
+        return web.json_response({
+            "ok": False,
+            "error": "提示词库已统一由媒体库管理，不能再切换本地目录",
+            "vault": "媒体库（%s）" % medialib_base(),
+            "vault_source": "medialib",
+        })
 
 
 __all__ = [
