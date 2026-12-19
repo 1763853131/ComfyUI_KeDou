@@ -23,3 +23,6 @@ dist/
 # 跨机器靠 Hindsight + 仓库外备份，不从仓库取记忆。
 .workbuddy/
 .workbuddy-ai/
+
+# Miora 画布导出（临时任务记录，引用本地证据图）
+*.miora
