@@ -925,15 +925,32 @@ function toggleMoveEntry(ta, sync, entry) {
   sync();
   return "inserted";
 }
-function toggleEntry(ta, sync, entry) {
+function toggleEntry(ta, sync, entry, kind) {
   const body = String(entry.positive || entry.negative || "");
   if (!body) return "";
   const store = insStore(ta);
   const prev = insRec(ta, entry);
+  const linkKind = (kind === "prompt" || kind === "history");
+  const rawPid = linkKind ? (entry.prompt_id != null && entry.prompt_id !== ""
+    ? entry.prompt_id : (kind === "prompt" ? entry.id : 0)) : 0;
+  const linkPid = /^\d+$/.test(String(rawPid || "")) ? Number(rawPid) : 0;
+  const linkVer = linkPid ? (Number(entry.version) || 0) : 0;
+  const clearLink = () => {
+    const last = ta.__kdLastPromptLink;
+    if (last && Number(last.id) === linkPid) ta.__kdLastPromptLink = null;
+    try {
+      const nd = ta.__kdNode;
+      if (nd && nd.properties && nd.properties.kd_prompt_link
+          && Number(nd.properties.kd_prompt_link.id) === linkPid) {
+        delete nd.properties.kd_prompt_link;
+      }
+    } catch (_) { /* ignore */ }
+  };
   if (prev) {
     const at = ta.value.indexOf(prev.t);
     ta.value = ta.value.slice(0, at) + prev.r + ta.value.slice(at + prev.t.length);
     store.delete(String(entry.id));
+    if (prev.pid) clearLink();
     const pos = Math.min(at + prev.r.length, ta.value.length);
     try { ta.setSelectionRange(pos, pos); ta.focus(); } catch (_) { /* ignore */ }
     sync();
@@ -954,7 +971,17 @@ function toggleEntry(ta, sync, entry) {
     ta.value = before + text + after;
     try { ta.setSelectionRange(st + text.length, st + text.length); } catch (_) { /* ignore */ }
   }
-  store.set(String(entry.id), { t: text, r: replaced });
+  store.set(String(entry.id), { t: text, r: replaced, kind: kind || "", pid: linkPid, version: linkVer });
+  if (linkPid > 0) {
+    ta.__kdLastPromptLink = { id: linkPid, version: linkVer, text: body };
+    try {
+      const nd = ta.__kdNode;
+      if (nd) {
+        nd.properties = nd.properties || {};
+        nd.properties.kd_prompt_link = { id: linkPid, version: linkVer };
+      }
+    } catch (_) { /* ignore */ }
+  }
   try { ta.focus(); } catch (_) { /* ignore */ }
   sync();
   return "inserted";
@@ -1277,7 +1304,7 @@ function openLib(node, tab) {
       ev.stopPropagation();
       if (kind === "prompt" && libState.editId === e.id) return;      // 编辑态不触发插入
       if (kind === "phrase" && libState.phraseEditId === e.id) return;
-      const res = toggleEntry(pb.ta, pb.sync, e);
+      const res = toggleEntry(pb.ta, pb.sync, e, kind);
       if (!res) return;
       const label = e.name || String(e.positive || "").slice(0, 12);
       if (res === "inserted") {
@@ -2584,6 +2611,13 @@ function buildPromptBox(node) {
   ta.className = "kd-pbox-ta";
   ta.placeholder = t('Enter a prompt… open "Prompts" to insert / "Save" to store under the current usage');
   ta.value = String(pw.value || "");
+  ta.__kdNode = node;
+  try {
+    const savedLink = node && node.properties && node.properties.kd_prompt_link;
+    if (savedLink && Number(savedLink.id) > 0) {
+      ta.__kdLastPromptLink = { id: Number(savedLink.id), version: Number(savedLink.version) || 0 };
+    }
+  } catch (_) { /* ignore */ }
 
   // 每次现从 node.widgets 里找，不用闭包里那个 pw：
   // ComfyUI 有几个时机（重建控件、把控件转成输入再转回来、节点定义重载）
@@ -2686,7 +2720,7 @@ function buildPromptBox(node) {
         c.innerHTML = esc(short);   // 只放缩名；置顶的靠边框颜色区分
         c.onclick = (ev) => {
           ev.stopPropagation();
-          const res = toggleEntry(ta, sync, e);
+          const res = toggleEntry(ta, sync, e, kind);
           if (!res) return;
           if (res === "inserted") {
             api(USE_URL[kind], { id: e.id }).catch(() => { /* 静默 */ });
@@ -3126,7 +3160,18 @@ function captureRunPrompts(apiGraph) {
       const key = String((apiInputs && typeof apiInputs.prompt_state === "string"
         ? apiInputs.prompt_state : (pw && pw.value)) || "").trim();
       const usage = apiInputs && typeof apiInputs.usage === "string" ? apiInputs.usage : pboxUsage(node);
-      if (key.length >= 4) out.push({ nodeId: Number(node.id), key, usage, model });
+      if (key.length >= 4) {
+        const item = { nodeId: Number(node.id), key, usage, model };
+        const ta = node.__kdPbox && node.__kdPbox.ta;
+        let link = ta && ta.__kdLastPromptLink;
+        if (link && link.text && ta && String(ta.value || "").indexOf(link.text) === -1) link = null;
+        if (!link && node.properties && node.properties.kd_prompt_link) link = node.properties.kd_prompt_link;
+        if (link && Number(link.id) > 0) {
+          item.promptId = Number(link.id) || 0;
+          item.promptVersion = Number(link.version) || 0;
+        }
+        out.push(item);
+      }
       continue;
     }
     // 其它节点只收多行文本控件；参数/负向提示词在提交快照阶段就排除。
@@ -3186,6 +3231,7 @@ const runSnapshots = new Map();   // prompt_id -> { snapshot, at }
 const earlySuccess = new Map();   // 成功事件先于队列 HTTP 响应到达时暂存
 const ranByPrompt = new Map();    // prompt_id -> { ids:Set, at }，并发执行互不污染
 const completedPrompts = new Set();
+const runOutputsByPid = new Map(); // prompt_id -> { list:[{filename,subfolder,type}], at }
 
 function trimPromptMap(map) {
   while (map.size > HISTORY_SNAPSHOT_CAP) map.delete(map.keys().next().value);
@@ -3198,12 +3244,36 @@ function prunePromptState(now) {
   for (const [pid, rec] of ranByPrompt) {
     if (!completedPrompts.has(pid) && now - rec.at > HISTORY_PAIR_TTL) ranByPrompt.delete(pid);
   }
+  for (const [pid, rec] of runOutputsByPid) {
+    if (!runSnapshots.has(pid) && !completedPrompts.has(pid) && now - rec.at > HISTORY_PAIR_TTL) runOutputsByPid.delete(pid);
+  }
   trimPromptMap(runSnapshots); trimPromptMap(earlySuccess); trimPromptMap(ranByPrompt);
+  while (runOutputsByPid.size > HISTORY_SNAPSHOT_CAP) runOutputsByPid.delete(runOutputsByPid.keys().next().value);
   while (completedPrompts.size > HISTORY_SNAPSHOT_CAP) completedPrompts.delete(completedPrompts.values().next().value);
 }
 function historyEnabled() {
   try { return localStorage.getItem("kedou_plib_hist") !== "0"; }
   catch (_) { return true; }
+}
+
+function submitPromptRun(item, outputs) {
+  if (!item || !Number(item.promptId) || !outputs || !outputs.length) return;
+  const body = {
+    prompt_id: Number(item.promptId) || 0,
+    version: Number(item.promptVersion) || 0,
+    source: "comfyui",
+    purpose: item.usage || "",
+    model: item.model || "",
+    text: item.key || "",
+    node_id: item.nodeId,
+    outputs: outputs,
+  };
+  fetch(API + "/run", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }).then((r) => r.json()).then((d) => {
+    if (!d || !d.ok) console.warn("[kedou] 生成记录失败：", (d && d.error) || "未知错误");
+  }).catch((e) => console.warn("[kedou] 生成记录请求失败：", e && e.message ? e.message : String(e)));
 }
 
 function hookHistory(appObj, apiObj) {
@@ -3219,6 +3289,7 @@ function hookHistory(appObj, apiObj) {
     try { toast(t("Auto-history failed: {error}", { error: serverError(msg) }), true); } catch (_) { /* ignore */ }
   };
   const eventPid = (ev) => String((ev && ev.detail && ev.detail.prompt_id) || "");
+  let activePid = "";
   const touchRan = (pid) => {
     let rec = ranByPrompt.get(pid);
     if (!rec) { rec = { ids: new Set(), at: Date.now() }; ranByPrompt.set(pid, rec); }
@@ -3230,11 +3301,24 @@ function hookHistory(appObj, apiObj) {
     const rec = runSnapshots.get(pid);
     if (!rec) return;
     const only = ranByPrompt.has(pid) ? ranByPrompt.get(pid).ids : new Set();
-    runSnapshots.delete(pid); earlySuccess.delete(pid); ranByPrompt.delete(pid);
+    const outRec = runOutputsByPid.get(pid);
+    const outs = outRec ? outRec.list.slice() : [];
+    runSnapshots.delete(pid); earlySuccess.delete(pid); ranByPrompt.delete(pid); runOutputsByPid.delete(pid);
     completedPrompts.add(pid);
-    if (!historyEnabled()) return;
-    try { recordSnapshotPrompts(rec.snapshot, onFail, only); }
-    catch (e) { console.warn("[kedou] 自动历史快照记录失败：" + (e && e.message ? e.message : String(e))); }
+    if (historyEnabled()) {
+      try { recordSnapshotPrompts(rec.snapshot, onFail, only); }
+      catch (e) { console.warn("[kedou] 自动历史快照记录失败：" + (e && e.message ? e.message : String(e))); }
+    }
+    // P2-2：本轮工作流有来自媒体库词条的提示词框 + 有输出文件 → 记一条 prompt_run
+    if (outs.length) {
+      const linked = (rec.snapshot || []).filter((it) =>
+        it && Number(it.promptId) > 0 && (!only.size || only.has(it.nodeId)));
+      if (linked.length) {
+        linked.sort((a, b) => String(b.key || "").length - String(a.key || "").length);
+        try { submitPromptRun(linked[0], outs); } catch (_) { /* ignore */ }
+      }
+    }
+    if (activePid === pid) activePid = "";
   };
   const pairSnapshot = (pid, snapshot) => {
     if (!pid || completedPrompts.has(pid)) return;
@@ -3274,20 +3358,55 @@ function hookHistory(appObj, apiObj) {
 
   apiObj.addEventListener("execution_start", (ev) => {
     const pid = eventPid(ev); if (!pid || completedPrompts.has(pid)) return;
+    activePid = pid;
     touchRan(pid);                         // 不重置可能已先到的 execution_cached
   });
   apiObj.addEventListener("executing", (ev) => {
     const pid = eventPid(ev); if (!pid || completedPrompts.has(pid)) return;
+    activePid = pid;
     const n = ev && ev.detail && ev.detail.node;
     if (n !== null && n !== undefined) touchRan(pid).add(Number(n));
   });
   apiObj.addEventListener("execution_cached", (ev) => {
     const pid = eventPid(ev); if (!pid || completedPrompts.has(pid)) return;
+    activePid = pid;
     const ids = touchRan(pid);
     ((ev && ev.detail && ev.detail.nodes) || []).forEach((id) => ids.add(Number(id)));
   });
+  const collectOutputs = (ev) => {
+    const d = ev && ev.detail || {};
+    const pid = String(d.prompt_id || activePid || "");
+    if (!pid) return;
+    const out = d.output || {};
+    const arr = [];
+    ["images", "gifs", "video", "videos", "audio", "files"].forEach((k) => {
+      const xs = out[k];
+      if (!Array.isArray(xs)) return;
+      xs.forEach((f) => {
+        if (f && typeof f === "object" && f.filename) {
+          arr.push({
+            filename: String(f.filename),
+            subfolder: String(f.subfolder || ""),
+            type: String(f.type || "output"),
+          });
+        }
+      });
+    });
+    if (!arr.length) return;
+    let rec = runOutputsByPid.get(pid);
+    if (!rec) { rec = { list: [], at: Date.now() }; runOutputsByPid.set(pid, rec); }
+    rec.at = Date.now();
+    const seen = new Set(rec.list.map((x) => x.type + "|" + x.subfolder + "|" + x.filename));
+    arr.forEach((f) => {
+      const k = f.type + "|" + f.subfolder + "|" + f.filename;
+      if (!seen.has(k)) { seen.add(k); rec.list.push(f); }
+    });
+    prunePromptState(Date.now());
+  };
+  apiObj.addEventListener("executed", collectOutputs);
   apiObj.addEventListener("execution_success", (ev) => {
     const pid = eventPid(ev); if (!pid || completedPrompts.has(pid)) return;
+    activePid = pid;
     touchRan(pid);                         // 即使没有 executing/cached，也保留“先到成功”的对账标记
     if (runSnapshots.has(pid)) finish(pid);
     else earlySuccess.set(pid, Date.now());
@@ -3295,8 +3414,9 @@ function hookHistory(appObj, apiObj) {
   });
   const discard = (ev) => {
     const pid = eventPid(ev); if (!pid) return;
-    runSnapshots.delete(pid); earlySuccess.delete(pid); ranByPrompt.delete(pid);
+    runSnapshots.delete(pid); earlySuccess.delete(pid); ranByPrompt.delete(pid); runOutputsByPid.delete(pid);
     completedPrompts.add(pid);
+    if (activePid === pid) activePid = "";
     prunePromptState(Date.now());
   };
   apiObj.addEventListener("execution_error", discard);

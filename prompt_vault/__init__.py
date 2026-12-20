@@ -1652,6 +1652,8 @@ def _ml_old_prompt(it, detail=None):
         "file": "",
         "hash": "",
         "purpose": purpose,
+        "prompt_id": _to_int(it.get("id") if it.get("id") is not None else p.get("id")),
+        "version": _to_int(p.get("current_version")) or 1,
     }
 
 
@@ -1673,6 +1675,8 @@ def _ml_old_history(it, detail=None):
         "updated": _ml_epoch(it.get("last_at") or p.get("last_at"), full=True),
         "hash": "",
         "kind": "history",
+        "prompt_id": _to_int(p.get("prompt_id") or it.get("prompt_id")),
+        "version": _to_int(p.get("prompt_version") or it.get("prompt_version")),
     }
 
 
@@ -1802,6 +1806,84 @@ def _ml_use(old_id):
     return {"ok": True, "uses": r.get("uses") or 0}
 
 
+def _comfy_output_path(filename, subfolder):
+    """把 ComfyUI 执行输出的 filename/subfolder 解析成 output 目录内绝对路径（越界/不存在返回空）。"""
+    name = str(filename or "").strip().replace("\\", "/").split("/")[-1]
+    sub = str(subfolder or "").replace("\\", "/").strip("/")
+    if not name or name in (".", ".."):
+        return ""
+    parts = [p for p in sub.split("/") if p and p != "."]
+    if any(p == ".." for p in parts):
+        return ""
+    root = ""
+    try:
+        import folder_paths  # noqa: PLC0415
+        root = str(folder_paths.get_output_directory() or "")
+    except Exception:                                   # noqa: BLE001
+        root = ""
+    if not root or not os.path.isdir(root):
+        return ""
+    root_r = os.path.realpath(root)
+    full = os.path.realpath(os.path.join(root_r, *parts, name))
+    if full != root_r and not full.startswith(root_r + os.sep):
+        return ""
+    return full if os.path.isfile(full) else ""
+
+
+def _ml_save_prompt_run(body):
+    """P2-2：ComfyUI 执行成功后，把 output 文件立即入库并建 prompt_run（prompt_id + version + media_ids）。"""
+    b = body if isinstance(body, dict) else {}
+    pid = _to_int(b.get("prompt_id"))
+    if pid <= 0:
+        return {"ok": False, "error": "prompt_id 必填"}
+    outputs = b.get("outputs") if isinstance(b.get("outputs"), list) else []
+    media_ids = []
+    failed = []
+    seen = set()
+    for f in outputs:
+        if not isinstance(f, dict):
+            continue
+        path = _comfy_output_path(f.get("filename"), f.get("subfolder"))
+        if not path:
+            failed.append(str(f.get("filename") or "?"))
+            continue
+        r = _ml_request("POST", "/api/media/index-path", {"path": path})
+        mid = _to_int(r.get("id")) if isinstance(r, dict) else 0
+        if r.get("ok") and mid > 0:
+            if mid not in seen:
+                seen.add(mid)
+                media_ids.append(mid)
+        else:
+            failed.append(str(f.get("filename") or "?"))
+    if not media_ids:
+        return {"ok": False, "error": "没有可入库的产出文件" + (("：" + ", ".join(failed[:3])) if failed else "")}
+    payload = {
+        "prompt_id": pid,
+        "source": "comfyui",
+        "purpose": str(b.get("purpose") or ""),
+        "model": str(b.get("model") or ""),
+        "media_ids": media_ids,
+    }
+    ver = _to_int(b.get("version"))
+    if ver > 0:
+        payload["version"] = ver
+    text = str(b.get("text") or "").strip()
+    if text:
+        payload["text"] = text
+    meta = {}
+    if b.get("node_id") not in (None, ""):
+        meta["node_id"] = b.get("node_id")
+    if failed:
+        meta["missing_outputs"] = failed[:10]
+    if meta:
+        payload["meta"] = meta
+    r = _ml_request("POST", "/api/prompt-runs", payload)
+    if not r.get("ok"):
+        return {"ok": False, "error": r.get("error") or "记录生成失败"}
+    return {"ok": True, "id": r.get("id"), "media_ids": media_ids,
+            "failed": failed[:10], "added_outputs": r.get("added_outputs")}
+
+
 def _ml_save_history(body):
     b = body if isinstance(body, dict) else {}
     positive = str(b.get("positive") or b.get("text") or "").strip()
@@ -1890,6 +1972,11 @@ def register_routes(routes):
         if body is None:
             return web.json_response({"ok": False, "error": "bad json"}, status=400)
         return web.json_response(await _run(_ml_save_prompt, body))
+
+    @routes.post("/ps/prompts/run")
+    async def _run_record(request):
+        body = await _body(request) or {}
+        return web.json_response(await _run(_ml_save_prompt_run, body))
 
     @routes.post("/ps/prompts/history")
     async def _hist(request):
