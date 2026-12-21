@@ -519,5 +519,10 @@
   "Mochi · 6n+1": "Mochi · 6n+1",
   "LTXV / Cosmos · 8n+1": "LTXV / Cosmos · 8n+1",
   "H3 · 17n+5": "H3 · 17n+5",
-  "Size alignment": "尺寸对齐"
+  "Size alignment": "尺寸对齐",
+  "Dynamic list": "动态列表",
+  "{n} row(s)": "{n} 行",
+  "Click to add all {n} parameters of this node": "点击勾选该节点全部 {n} 个参数",
+  "Click to remove all {n} parameters of this node": "点击取消该节点全部 {n} 个参数",
+  "Add {name} +": "添加 {name} +"
 }

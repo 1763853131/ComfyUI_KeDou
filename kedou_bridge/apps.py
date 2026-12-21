@@ -68,7 +68,7 @@ def find_app_files(root: str = None) -> list:
 # 插件仍是纯通道：声明是什么就是什么，不针对任何应用做特判。
 
 _KAPP_WIDGETS = ("text", "number", "toggle", "combo", "image", "video", "audio",
-                 "kedou_media", "kedou_av", "prompt", "bbox")
+                 "kedou_media", "kedou_av", "prompt", "bbox", "dynamic_group")
 _KAPP_KIND = {"text": "text", "number": "number", "toggle": "bool",
               "combo": "combo", "image": "image", "kedou_media": "text",
               "kedou_av": "av",
@@ -82,7 +82,11 @@ _KAPP_KIND = {"text": "text", "number": "number", "toggle": "bool",
               "prompt": "text",
               # bbox 是「创建边界框」的框选数据，应用里渲染成能拖框的画布。
               # 同样：认不出 bbox 的旧客户端按 widget 名兜底成 text，不会崩。
-              "bbox": "bbox"}
+              "bbox": "bbox",
+              # dynamic_group 是动态分组控件（LoadLoraModel.loras 这类可增删的行列表）：
+              # 整组一个参数，应用里渲染成可增删行的列表；API 图里按 group.<i>.<字段> 平铺。
+              # 认不出的旧客户端按 widget 名兜底成 text，不会崩。
+              "dynamic_group": "dynamic_group"}
 
 
 def _is_kapp(path: str) -> bool:
@@ -165,6 +169,20 @@ def _kapp_param_item(entry: dict, object_info: dict) -> dict:
         _dv = item.get("default")
         if isinstance(_dv, dict) and "__value__" in _dv:
             item["default"] = _dv["__value__"]
+    if widget == "dynamic_group":
+        # 动态分组（LoadLoraModel.loras 这类）：整组是一个列表参数。
+        # template = 每行的字段声明，min/max = 行数限制，default = 默认行数组（[{字段: 值}]）。
+        item["template"] = [f for f in (entry.get("template") or [])
+                            if isinstance(f, dict) and f.get("id")]
+        for k in ("min", "max"):
+            if isinstance(entry.get(k), (int, float)) and not isinstance(entry.get(k), bool):
+                item[k] = int(entry[k])
+        _dv = item.get("default")
+        if isinstance(_dv, dict) and "__value__" in _dv:
+            item["default"] = _dv["__value__"]
+        if not isinstance(item.get("default"), list):
+            item["default"] = []
+        item["spec"] = {"type": "DYNAMIC_GROUP"}
     if input_name in NOISE_INPUTS:
         item["hidden"] = True              # 管道参数，面板不显示
     return item
@@ -551,7 +569,26 @@ def _update_values_locked(app_id: str, values: dict, object_info: dict = None) -
                 failed.append({"key": key, "why": "no such node"})
                 continue
             inputs = node.get("inputs")
-            if not isinstance(inputs, dict) or widget not in inputs:
+            if not isinstance(inputs, dict):
+                failed.append({"key": key, "why": "input 不存在"})
+                continue
+            p = params_by_key.get((str(nid), widget))
+            if widget not in inputs and (p is None or p.get("widget") == "dynamic_group"
+                                         or _dynamic_group_prefix_keys(inputs, widget)):
+                # 动态分组：input 是组名，图里是平铺子键；按行数组重写
+                if not _dynamic_group_prefix_keys(inputs, widget) and p is None:
+                    failed.append({"key": key, "why": "input 不存在"})
+                    continue
+                ok, why = _dynamic_group_rewrite(inputs, widget, val)
+                if not ok:
+                    failed.append({"key": key, "why": why})
+                    continue
+                if p is not None:
+                    p["default"] = val
+                changed.append(key)
+                changed_values[key] = val
+                continue
+            if widget not in inputs:
                 failed.append({"key": key, "why": "input 不存在"})
                 continue
             cur = inputs.get(widget)
@@ -661,10 +698,47 @@ def _load_converter():
         return None
 
 
+def _dynamic_group_prefix_keys(inputs: dict, group: str) -> list:
+    """节点 inputs 里属于动态分组 group 的平铺键（group.<i>.<字段>）。"""
+    pre = group + "."
+    out = []
+    for k in inputs:
+        if not isinstance(k, str) or not k.startswith(pre):
+            continue
+        idx, sep, fid = k[len(pre):].partition(".")
+        if sep and idx.isdigit() and fid:
+            out.append(k)
+    return out
+
+
+def _dynamic_group_rewrite(inputs: dict, group: str, rows) -> tuple:
+    """把动态分组行数组重写成平铺输入：先删旧的 group.<i>.<字段>，再按新行写。
+
+    返回 (ok, why)。字段值必须是标量（str/int/float/bool）—— 嵌套 list 会被执行器当连线。
+    """
+    if not isinstance(rows, list):
+        return False, "动态分组的值必须是行数组"
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict):
+            return False, "动态分组第 %d 行不是对象" % (i + 1)
+        for f, v in row.items():
+            if not isinstance(f, str) or not f or "." in f:
+                return False, "动态分组字段名非法：%r" % (f,)
+            if v is not None and not isinstance(v, (str, int, float, bool)):
+                return False, "动态分组字段 %s 的值不是标量" % f
+    for k in _dynamic_group_prefix_keys(inputs, group):
+        del inputs[k]
+    for i, row in enumerate(rows):
+        for f, v in row.items():
+            inputs["%s.%d.%s" % (group, i, f)] = v
+    return True, ""
+
+
 def _inject_values(graph: dict, values: dict):
     """把面板值注入 API 图（官方格式与 kapp 共用）。
 
     连线保护：目标输入当前值是 [节点id, 槽号] 二元组 = 连线，跳过并报告；
+    动态分组（input = 组名，图里是 group.<i>.<字段> 平铺键）按行数组重写；
     节点不在图 / 没有该输入名 = failed。绝不静默。
     """
     applied, skipped, failed = [], [], []
@@ -674,8 +748,17 @@ def _inject_values(graph: dict, values: dict):
         if node is None:
             failed.append({"key": key, "why": "节点不在可执行图中（可能被静音/未安装）"})
             continue
-        cur = (node.get("inputs") or {}).get(widget, "__MISSING__")
+        inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+        cur = inputs.get(widget, "__MISSING__")
         if cur == "__MISSING__":
+            # 动态分组：input 是组名（如 loras），图里没有同名键，只有平铺的子键
+            if _dynamic_group_prefix_keys(inputs, widget):
+                ok, why = _dynamic_group_rewrite(inputs, widget, val)
+                if ok:
+                    applied.append(key)
+                else:
+                    failed.append({"key": key, "why": why})
+                continue
             failed.append({"key": key, "why": "该节点没有这个输入名"})
             continue
         if (isinstance(cur, list) and len(cur) == 2 and isinstance(cur[0], str)):
@@ -688,7 +771,7 @@ def _inject_values(graph: dict, values: dict):
         # 边界框（editor_state）的默认值就是这样存进 kapp 的。
         if isinstance(val, list):
             val = {"__value__": val}
-        node["inputs"][widget] = val
+        inputs[widget] = val
         applied.append(key)
     return applied, skipped, failed
 

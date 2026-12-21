@@ -81,6 +81,31 @@ def _has_control_after_generate(object_info: dict, class_type: str, name: str) -
     return bool(spec[1].get("control_after_generate"))
 
 
+def _dynamic_groups(object_info: dict, class_type: str) -> list:
+    """动态分组声明（COMFY_DYNAMICGROUP_V3，如 LoadLoraModel.loras）按声明顺序。
+
+    每项 {"name", "fields": [字段名...], "min", "max"}。widgets_values 里它占 1 格行数 +
+    「行数 × 字段数」格值；API 图里是 `组名.<行>.<字段>` 平铺键。
+    """
+    info = (object_info or {}).get(class_type) or {}
+    declared = info.get("input") or {}
+    out: list = []
+    for section in ("required", "optional"):
+        for name, spec in (declared.get(section) or {}).items():
+            if not (isinstance(spec, (list, tuple)) and spec
+                    and isinstance(spec[0], str) and spec[0].startswith("COMFY_DYNAMICGROUP")):
+                continue
+            cfg = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+            tpl = cfg.get("template") if isinstance(cfg.get("template"), dict) else {}
+            fields: list = []
+            for sec in ("required", "optional"):
+                for fid in (tpl.get(sec) or {}):
+                    fields.append(str(fid))
+            out.append({"name": str(name), "fields": fields,
+                        "min": cfg.get("min", 0), "max": cfg.get("max", 20)})
+    return out
+
+
 def _linked_input_names(node: dict) -> dict[str, str]:
     """
     返回 {输入名: 来源控件名}，用于识别「控件被真正转成了输入」。
@@ -246,7 +271,62 @@ class Converter:
             wvals = node.get("widgets_values") or []
             named = node.get("widgets_values_named")
             values: dict = {}
-            if isinstance(wvals, dict):            # 新版可能存成对象
+            dgroups = _dynamic_groups(self.info, ctype)
+            if dgroups:
+                # 有动态分组：按声明顺序混排「普通控件 / 动态分组」走一遍位置
+                dg_by_name = {dg["name"]: dg for dg in dgroups}
+                declared = (self.info.get(ctype) or {}).get("input") or {}
+                seq = []
+                for section in ("required", "optional"):
+                    for nm in (declared.get(section) or {}):
+                        if nm in dg_by_name:
+                            seq.append(("dg", dg_by_name[nm]))
+                        elif nm in wnames:
+                            seq.append(("w", nm))
+                if isinstance(wvals, dict):
+                    for kind, it in seq:
+                        if kind == "w" and it in wvals and it not in converted:
+                            values[it] = wvals[it]
+                else:
+                    idx = 0
+                    for kind, it in seq:
+                        if idx >= len(wvals):
+                            break
+                        if kind == "w":
+                            val = wvals[idx]
+                            idx += 1
+                            if _has_control_after_generate(self.info, ctype, it):
+                                idx += 1
+                            if it not in converted:
+                                values[it] = val
+                        else:
+                            try:
+                                count = int(wvals[idx])
+                            except (TypeError, ValueError):
+                                count = 0
+                            count = max(0, min(count, 64))
+                            idx += 1
+                            for r in range(count):
+                                for fid in it["fields"]:
+                                    if idx >= len(wvals):
+                                        break
+                                    slot = "%s.%d.%s" % (it["name"], r, fid)
+                                    if slot not in converted:
+                                        values[slot] = wvals[idx]
+                                    idx += 1
+                if isinstance(named, dict):
+                    for n in wnames:
+                        if n in named and n not in converted:
+                            values[n] = named[n]
+                    for dg in dgroups:
+                        pre = dg["name"] + "."
+                        for k, v in named.items():
+                            if not isinstance(k, str) or not k.startswith(pre):
+                                continue
+                            idxp, sep, fid = k[len(pre):].partition(".")
+                            if sep and idxp.isdigit() and fid in dg["fields"] and k not in converted:
+                                values[k] = v
+            elif isinstance(wvals, dict):            # 新版可能存成对象
                 for n in wnames:
                     if n in wvals and n not in converted:
                         values[n] = wvals[n]
@@ -265,7 +345,7 @@ class Converter:
             # 前端 1.55+ 同时写了 name->value，按名字覆盖上面按位置的猜测。
             # 「界面有、API 没有」的子控件（TextGenerate 的 sampling_mode.*、mtp 等）会让
             # 位置整体错位——真机样例里 thinking 会被读成采样模式的 "on"。有名字就信名字。
-            if isinstance(named, dict):
+            if isinstance(named, dict) and not dgroups:
                 for n in wnames:
                     if n in named and n not in converted:
                         values[n] = named[n]

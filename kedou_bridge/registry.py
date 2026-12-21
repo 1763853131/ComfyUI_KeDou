@@ -108,6 +108,106 @@ def _ctl_after_gen(object_info: dict, class_type: str, name: str) -> bool:
     return False
 
 
+# ---------------------------------------------------------------- 动态分组（COMFY_DYNAMICGROUP_V3）
+# LoadLoraModel / LoadLoraTextEncoder 的 loras 这类控件：节点上是一组可增删的行，
+# 每行有若干模板字段（lora_name / strength / enabled）。API 图里存成平铺键
+# `loras.<i>.<字段>`；打包时整组作为一个 dynamic_group 参数，应用端渲染成可增删列表。
+
+def _is_dynamic_group_spec(spec) -> bool:
+    return (isinstance(spec, (list, tuple)) and bool(spec)
+            and isinstance(spec[0], str) and spec[0].startswith("COMFY_DYNAMICGROUP"))
+
+
+def _dynamic_group_field(fid: str, ftype, fcfg: dict) -> dict:
+    """模板字段声明 -> kapp 字段描述（与前端 collectCandidates 产出保持同一形状）。"""
+    field = {"id": fid, "label": str(fcfg.get("display_name") or fid)}
+    if isinstance(ftype, (list, tuple)):
+        opts = [str(x) for x in ftype]
+        field.update(widget="combo", options=opts)
+        field["default"] = fcfg.get("default") if fcfg.get("default") is not None else (opts[0] if opts else "")
+        return field
+    t = str(ftype or "").upper()
+    if t in ("INT", "FLOAT"):
+        field["widget"] = "number"
+        field["default"] = fcfg.get("default")
+        for k in ("min", "max", "step"):
+            if isinstance(fcfg.get(k), (int, float)):
+                field[k] = fcfg[k]
+        return field
+    if t == "BOOLEAN":
+        field["widget"] = "toggle"
+        field["default"] = bool(fcfg.get("default", False))
+        return field
+    if t.startswith("COMBO"):
+        opts = fcfg.get("options") or fcfg.get("choices") or []
+        opts = [str(x) for x in opts] if isinstance(opts, (list, tuple)) else []
+        field.update(widget="combo", options=opts)
+        field["default"] = fcfg.get("default") if fcfg.get("default") is not None else (opts[0] if opts else "")
+        return field
+    field["widget"] = "text"
+    field["default"] = "" if fcfg.get("default") is None else str(fcfg.get("default"))
+    if isinstance(fcfg.get("multiline"), bool):
+        field["multiline"] = fcfg["multiline"]
+    return field
+
+
+def dynamic_group_spec(object_info: dict, class_type: str, name: str):
+    """动态分组控件的声明 -> {"input","template","min","max","group_name"}；不是动态分组返回 None。"""
+    info = (object_info or {}).get(class_type)
+    if not info:
+        return None
+    for section in ("required", "optional"):
+        spec = (info.get("input", {}).get(section) or {}).get(name)
+        if not _is_dynamic_group_spec(spec):
+            continue
+        cfg = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+        tpl = cfg.get("template") if isinstance(cfg.get("template"), dict) else {}
+        fields = []
+        for sec in ("required", "optional"):
+            for fid, fspec in (tpl.get(sec) or {}).items():
+                if not (isinstance(fspec, (list, tuple)) and fspec):
+                    continue
+                fcfg = fspec[1] if len(fspec) > 1 and isinstance(fspec[1], dict) else {}
+                fields.append(_dynamic_group_field(str(fid), fspec[0], fcfg))
+        try:
+            mn = int(cfg.get("min", 0))
+        except (TypeError, ValueError):
+            mn = 0
+        try:
+            mx = int(cfg.get("max", 20))
+        except (TypeError, ValueError):
+            mx = 20
+        return {"input": name, "template": fields, "min": mn, "max": mx,
+                "group_name": str(cfg.get("group_name") or name)}
+    return None
+
+
+def dynamic_group_rows(node: dict, group: str, template: list) -> list:
+    """从 UI 工作流节点还原动态分组的行数据（widgets_values_named 优先；没有就返回 []）。"""
+    if not isinstance(node, dict) or not template:
+        return []
+    named = node.get("widgets_values_named")
+    if not isinstance(named, dict) or not named:
+        return []
+    ids = [str(f.get("id")) for f in template if isinstance(f, dict) and f.get("id")]
+    prefix = group + "."
+    rows = {}
+    for k, v in named.items():
+        if not isinstance(k, str) or not k.startswith(prefix):
+            continue
+        idx, sep, fid = k[len(prefix):].partition(".")
+        if not sep or not idx.isdigit() or fid not in ids:
+            continue
+        rows.setdefault(int(idx), {})[fid] = v
+    if not rows:
+        return []
+    out = []
+    for i in range(max(rows) + 1):
+        src = rows.get(i, {})
+        out.append({f["id"]: src.get(f["id"], f.get("default")) for f in template})
+    return out
+
+
 def _widget_index(object_info: dict, class_type: str, name: str):
     names = _declared_widgets(object_info, class_type)
     if name not in names:

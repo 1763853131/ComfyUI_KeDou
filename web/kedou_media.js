@@ -2455,18 +2455,20 @@ app.registerExtension({
 // 的 output 即 API 格式）与勾选参数 POST 到 /ps/pack/save。不依赖工作流先保存。
 // 这套逻辑与上面的 KedouImageLoader 面板完全独立，互不影响。
 
-const KP_WIDGETS = ["text", "number", "toggle", "combo", "image", "video", "audio", "kedou_media", "kedou_av", "prompt", "bbox"];
+const KP_WIDGETS = ["text", "number", "toggle", "combo", "image", "video", "audio", "kedou_media", "kedou_av", "prompt", "bbox", "dynamic_group"];
 // 下拉里显示的名字：值是落进 kapp 的协议字段，不能翻；只有显示名走 t()。
 // 说明：toggle 在 PS 面板里渲染成真开关（spec.type == BOOLEAN → .sw），所以叫「开关」；
 // prompt 是「提示词 + 用途」复合控件，启动器里渲染成带词库/历史的完整提示词框；
 // bbox 是「创建边界框」节点那套框选数据，启动器里渲染成能直接拖框的画布；
-// video / audio 是素材选择，启动器里渲染成「下拉 + 播放器预览 + 拖入 + 媒体库」。
+// video / audio 是素材选择，启动器里渲染成「下拉 + 播放器预览 + 拖入 + 媒体库」；
+// dynamic_group 是动态分组（LoadLoraModel.loras 这类可增删的行列表），应用里渲染成可增删列表。
 const KP_WIDGET_LABEL = {
   text: "Text", number: "Number", toggle: "Switch",
   combo: "Dropdown", image: "Image", video: "Video", audio: "Audio",
   kedou_media: "Kedou image loader",
   kedou_av: "Kedou audio/video loader",
   prompt: "Kedou prompt", bbox: "Bounding boxes",
+  dynamic_group: "Dynamic list",
 };
 // 主题适配（2026-09-28，2026-11-11 复核）：全部颜色改走 ComfyUI 主题变量，白/黑主题自动切换。
 // 实测取自本机 comfyui_frontend_package 的 main-*.css：
@@ -2627,6 +2629,14 @@ const KPCSS = [
   ".kp-hit.kp-on{background:#3579f6;border-color:#3579f6;}",
   ".kp-hit.kp-on::after{content:'';width:50%;height:26%;border-left:2px solid #fff;border-bottom:2px solid #fff;",
   "transform:rotate(-45deg) translateY(-15%);}",
+  ".kp-hit.kp-part{background:rgba(53,121,246,.55);border-color:#3579f6;}",
+  ".kp-hit.kp-part::after{content:'';width:50%;height:2px;border-radius:1px;background:#fff;}",
+  ".kp-hit.kp-nodehit{border-radius:4px;z-index:1;}",
+  ".kp-pv-dg{display:flex;flex-direction:column;gap:5px;}",
+  ".kp-pv-dgrow{border:1px solid var(--interface-stroke,#3a3a44);border-radius:8px;padding:6px 7px;",
+  "display:flex;flex-direction:column;gap:4px;}",
+  ".kp-pv-dghd{font-size:10.5px;opacity:.6;}",
+  ".kp-pv-dgf{padding:4px 7px;min-height:12px;}",
   ".kp-selbox{position:absolute;box-sizing:border-box;border:2px solid #3579f6;border-radius:7px;",
   "background:rgba(53,121,246,.10);pointer-events:none;}",
   ".kp-selbox.kp-sel-hi{border-style:dashed;border-width:1.5px;border-color:rgba(140,180,255,.85);background:rgba(53,121,246,.05);}",
@@ -2706,6 +2716,10 @@ function kpPreview(v, widget) {
   if (widget === "bbox") {
     const n = Array.isArray(v) ? v.length : 0;
     return n ? t("{n} box(es)", { n }) : t("(empty)");
+  }
+  if (widget === "dynamic_group") {
+    const n = Array.isArray(v) ? v.length : 0;
+    return n ? t("{n} row(s)", { n }) : t("(empty)");
   }
   if (v === true || v === false) return String(v);
   if (v == null) return t("(empty)");
@@ -2801,6 +2815,76 @@ function comboValuesOf(w) {
   return Array.isArray(v) ? v : null;
 }
 
+// 动态分组（ComfyUI 的 COMFY_DYNAMICGROUP_V3，如 LoadLoraModel.loras）：
+// 节点控件里有一个隐藏的行数控制器（名字 = 组名，options.min/max 就是行数上下限）、
+// 一个分组提示控件「组名.$notice」（label 是组名 "LoRA"），以及每行若干
+// `组名.<行号>.<字段>` 的字段控件。打包时整组只出一个 dynamic_group 候选
+// （应用端渲染成可增删的列表），行内字段不再逐个列出。
+function dynamicGroupsOf(node, widgets) {
+  const rowFields = new Map();      // 组名 -> Map(行号 -> [{w, fid}])
+  for (const w of widgets) {
+    const nm = w && w.name;
+    if (!nm || typeof nm !== "string") continue;
+    const m = /^(.+)\.(\d+)\.([^.]+)$/.exec(nm);
+    if (!m) continue;
+    if (!rowFields.has(m[1])) rowFields.set(m[1], new Map());
+    const rows = rowFields.get(m[1]);
+    const idx = Number(m[2]);
+    if (!rows.has(idx)) rows.set(idx, []);
+    rows.get(idx).push({ w, fid: m[3] });
+  }
+  const groups = [];
+  const fieldNames = new Set();
+  for (const [gname, rows] of rowFields) {
+    const ctrl = widgets.find((w) => w && w.name === gname && w.options
+      && typeof w.options.min === "number" && typeof w.options.max === "number");
+    if (!ctrl) continue;
+    const idxs = Array.from(rows.keys()).sort((a, b) => a - b);
+    const first = rows.get(idxs[0]) || [];
+    if (!first.length) continue;
+    const template = first.map(({ w, fid }) => {
+      const kind = suggestWidget(node, w);
+      const f = { id: fid, label: fid, widget: kind, default: w.value };
+      if (kind === "number") {
+        const o = w.options || {};
+        if (typeof o.min === "number") f.min = o.min;
+        if (typeof o.max === "number") f.max = o.max;
+        if (typeof o.step === "number") f.step = o.step;
+        if (f.default == null) f.default = 0;
+      } else if (kind === "combo") {
+        const vals = comboValuesOf(w);
+        f.options = vals ? vals.slice() : [];
+        if (f.default == null) f.default = f.options[0] || "";
+      } else if (kind === "toggle") {
+        if (typeof f.default !== "boolean") f.default = !!f.default;
+      } else if (f.default == null) {
+        f.default = "";
+      }
+      return f;
+    });
+    const defaultRows = idxs.map((i) => {
+      const row = {};
+      for (const f of template) {
+        const hit = (rows.get(i) || []).find((x) => x.fid === f.id);
+        row[f.id] = hit ? hit.w.value : f.default;
+      }
+      return row;
+    });
+    const notice = widgets.find((w) => w && w.name === gname + ".$notice");
+    const groupName = (notice && notice.label) ? String(notice.label) : gname;
+    for (const rowsMap of rows.values()) for (const it of rowsMap) fieldNames.add(it.w.name);
+    groups.push({
+      node: String(node.id), input: gname, widget: "dynamic_group",
+      default: defaultRows, template, min: Math.max(0, Math.round(ctrl.options.min)),
+      max: Math.max(1, Math.round(ctrl.options.max)),
+      label: groupName, node_type: node.type || node.comfyClass || "",
+      node_title: (node.title || "").trim(),
+      valuePreview: kpPreview(defaultRows, "dynamic_group"),
+    });
+  }
+  return { groups, fieldNames };
+}
+
 function collectCandidates() {
   const nodes = (app.graph && app.graph._nodes) || [];
   const out = [];
@@ -2809,6 +2893,8 @@ function collectCandidates() {
     const ntype = node.type || node.comfyClass || "";
     const title = (node.title || "").trim();
     const widgets = node.widgets || [];
+    // 动态分组整组收成一个候选，行内字段（组名.<行>.<字段>）不再逐个列
+    const { groups: dgGroups, fieldNames: dgFields } = dynamicGroupsOf(node, widgets);
     // 被「提示词框」吸收的输入不再单独列为候选（否则应用里会出现两个用途下拉）
     const absorbed = new Set();
     for (const w of widgets) {
@@ -2817,6 +2903,7 @@ function collectCandidates() {
     }
     for (const w of widgets) {
       if (!w || !w.name) continue;
+      if (dgFields.has(w.name)) continue;
       if (w.name === "control_after_generate" || w.type === "control_after_generate") continue;
       // 「创建边界框」画布的内部状态：记录上一次从上游吃到什么，用来判断要不要重新初始化画布。
       // 它跟着框数据一起序列化，但露到应用面板上就是个纯噪音参数（而且改了会让画布重置）。
@@ -2887,6 +2974,7 @@ function collectCandidates() {
         valuePreview: kpPreview(w.value, widget),
       });
     }
+    for (const g of dgGroups) out.push(g);
   }
   return out;
 }
@@ -3315,6 +3403,16 @@ function openPackPanel(hostEl) {
     setTimeout(dropRowFocus, 0);
   };
 
+  // 节点级全选 / 全不选：该节点下所有候选参数一起切（动态分组本身只占一行，整组一起变）
+  const toggleNodeRows = (nodeId) => {
+    const list = rows.filter((r) => String(r.c.node) === String(nodeId));
+    if (!list.length) return;
+    const allOn = list.every((r) => r.cb.checked);
+    for (const r of list) r.cb.checked = !allOn;
+    updateCount();
+    setTimeout(dropRowFocus, 0);
+  };
+
   const findRowByIds = (nodeId, names) => {
     const list = Array.isArray(names) ? names : [names];
     for (const r of rows) {
@@ -3493,7 +3591,15 @@ function openPackPanel(hostEl) {
     // 0) Vue 节点卡片里的参数行：一个行元素就是一个参数，按元素认最准
     const rowHit0 = rowElFromTarget(tgt);
     if (rowHit0) {
-      const r = findRowByIds(rowHit0.node.id, [rowHit0.widget.name]);
+      let r = findRowByIds(rowHit0.node.id, [rowHit0.widget.name]);
+      if (!r) {
+        // 动态分组的行内字段（组名.<行>.<字段>）：整组是一个参数，点组里任意一行都切换它
+        const gm = /^(.+)\.\d+\.[^.]+$/.exec(String(rowHit0.widget.name || ""));
+        if (gm) {
+          const g = findRowByIds(rowHit0.node.id, [gm[1]]);
+          if (g && g.c.widget === "dynamic_group") r = g;
+        }
+      }
       if (r) {
         e.preventDefault();
         e.stopPropagation();
@@ -3594,6 +3700,8 @@ function openPackPanel(hostEl) {
   let layerEl = null;
   let layerRaf = 0;
   let layerNodes = new Map();     // 行 key -> {box, sel}
+  let layerNodeBoxes = new Map(); // 节点 id -> {box}：标题栏总勾选框（全选该节点参数）
+  let hoverNodeId = null;         // 鼠标停在哪个节点总勾选框上
   let hoverBoxKey = null;         // 鼠标停在哪个方框上（用来高亮它对应的行）
   let lastPointer = null;         // 最近一次鼠标位置（悬停高亮用）
   const KP_PICK_PAD = 24;         // 点选时给每行左侧让出的宽度（节点坐标，跟画布一起缩放）
@@ -3605,6 +3713,7 @@ function openPackPanel(hostEl) {
       layerEl.className = "kp-layer";
       document.body.appendChild(layerEl);
       layerNodes = new Map();
+      layerNodeBoxes = new Map();
     }
     return layerEl;
   };
@@ -3613,7 +3722,9 @@ function openPackPanel(hostEl) {
     if (layerRaf) { cancelAnimationFrame(layerRaf); layerRaf = 0; }
     if (layerEl) { layerEl.remove(); layerEl = null; }
     layerNodes = new Map();
+    layerNodeBoxes = new Map();
     hoverBoxKey = null;
+    hoverNodeId = null;
     for (const e of indented) { try { e.classList.remove("kp-indent"); } catch (_) { /* ignore */ } }
     indented.clear();
     document.body.classList.remove("kp-picking");
@@ -3751,6 +3862,72 @@ function openPackPanel(hostEl) {
       it.sel.remove();
       layerNodes.delete(k);
     }
+
+    // 节点级总勾选框：贴在每个有候选参数的节点卡片左上角（标题栏左端）。
+    // 点一下 = 把该节点全部候选参数一起勾上 / 一起取消（含动态分组整组一个参数）。
+    const nodeSeen = new Set();
+    const byNode = new Map();
+    for (const r of rows) {
+      const nid = String(r.c.node);
+      if (!byNode.has(nid)) byNode.set(nid, []);
+      byNode.get(nid).push(r);
+    }
+    for (const [nid, list] of byNode) {
+      const node = cv.graph.getNodeById(nid);
+      if (!node) continue;
+      let nx = 0, ny = 0, card = null;
+      try { card = document.querySelector('[data-node-id="' + nid + '"]'); } catch (_) { card = null; }
+      if (card) {
+        const b = card.getBoundingClientRect();
+        if (b.width < 12 || b.height < 8) continue;
+        nx = b.left + 3;
+        ny = b.top + 3;
+      } else {
+        if ((node.flags && node.flags.collapsed)) continue;
+        nx = (node.pos[0] + ox) * scale + cr.left + 3;
+        ny = (node.pos[1] + oy) * scale + cr.top + 3;
+      }
+      const nsize = Math.max(10, Math.min(16, 14 * scale));
+      if (nx < cr.left - 2 || nx > cr.right - nsize || ny < cr.top - 2 || ny > cr.bottom - nsize) continue;
+      if (pr && nx + nsize > pr.left && nx < pr.right && ny + nsize > pr.top && ny < pr.bottom) continue;
+      nodeSeen.add(nid);
+      let it = layerNodeBoxes.get(nid);
+      if (!it) {
+        const box = document.createElement("div");
+        box.className = "kp-hit kp-nodehit";
+        box.onpointerdown = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          swallowMouse();
+          toggleNodeRows(nid);
+          renderPick();
+        };
+        box.onpointerenter = () => { hoverNodeId = nid; };
+        box.onpointerleave = () => { if (hoverNodeId === nid) hoverNodeId = null; };
+        layer.append(box);
+        it = { box };
+        layerNodeBoxes.set(nid, it);
+      }
+      const total = list.length;
+      const onCount = list.filter((r) => r.cb.checked).length;
+      const allOn = total > 0 && onCount === total;
+      const partOn = onCount > 0 && onCount < total;
+      it.box.classList.toggle("kp-on", allOn);
+      it.box.classList.toggle("kp-part", partOn);
+      it.box.classList.toggle("kp-hi", hoverNodeId === nid);
+      it.box.title = (node.title || node.type || nid) + " · "
+        + (allOn ? t("Click to remove all {n} parameters of this node", { n: total })
+          : t("Click to add all {n} parameters of this node", { n: total }));
+      it.box.style.left = nx + "px";
+      it.box.style.top = ny + "px";
+      it.box.style.width = nsize + "px";
+      it.box.style.height = nsize + "px";
+    }
+    for (const [nid, it] of layerNodeBoxes) {
+      if (nodeSeen.has(nid)) continue;
+      it.box.remove();
+      layerNodeBoxes.delete(nid);
+    }
   };
 
   const tickLayer = () => {
@@ -3813,6 +3990,8 @@ function openPackPanel(hostEl) {
         r.sel.value = sel.value;
         renderPreview();
       };
+      // 动态分组是「整组一个列表」参数，不能改回普通控件类型
+      if (r.sel.value === "dynamic_group" || (r.c && r.c.widget === "dynamic_group")) sel.disabled = true;
       const move = (dir) => {
         const j = pickOrder.indexOf(keyOf(r));
         const k = j + dir;
@@ -3939,6 +4118,42 @@ function openPackPanel(hostEl) {
       lab.textContent = r.lab.value || r.c.label;
       field.appendChild(lab);
       const w = r.sel.value;
+      if (w === "dynamic_group") {
+        // 动态列表：照应用端的样子画成多行（每行：行头 + 各字段值 + 末尾「添加」条）
+        const tmpl = Array.isArray(r.c.template) ? r.c.template : [];
+        const rows = Array.isArray(r.c.default) ? r.c.default : [];
+        const list = document.createElement("div");
+        list.className = "kp-pv-dg";
+        const gname = r.lab.value || r.c.label || "";
+        rows.forEach((row, i) => {
+          const rr = document.createElement("div");
+          rr.className = "kp-pv-dgrow";
+          const rh = document.createElement("div");
+          rh.className = "kp-pv-dghd";
+          rh.textContent = gname + " #" + (i + 1);
+          rr.appendChild(rh);
+          for (const f of tmpl) {
+            const fb = document.createElement("div");
+            fb.className = "kp-pv-in kp-pv-dgf";
+            const val = row && row[f.id] != null ? row[f.id] : f.default;
+            let txt;
+            if (f.widget === "toggle") txt = val ? t("On") : t("Off");
+            else if (f.widget === "combo") txt = (String(val == null ? "" : val).split(/[\\/]/).pop() || t("(empty)")) + "  ▾";
+            else txt = String(val == null ? "" : val);
+            fb.textContent = txt;
+            fb.title = (f.label || f.id) + ": " + String(val == null ? "" : val);
+            rr.appendChild(fb);
+          }
+          list.appendChild(rr);
+        });
+        const add = document.createElement("div");
+        add.className = "kp-pv-up";
+        add.textContent = t("Add {name} +", { name: gname });
+        list.appendChild(add);
+        field.appendChild(list);
+        previewBody.appendChild(field);
+        continue;
+      }
       if (w === "toggle") {
         const sw = document.createElement("div");
         sw.className = "kp-pv-sw";
@@ -4070,6 +4285,7 @@ function openPackPanel(hostEl) {
           min: p.min, max: p.max, step: p.step,
           options: Array.isArray(p.options) ? p.options : null,
           multiline: !!p.multiline,
+          template: Array.isArray(p.template) ? JSON.parse(JSON.stringify(p.template)) : null,
           usage_input: p.usage_input,
           usage_options: p.usage_options,
           usage_default: p.usage_default,
@@ -4500,6 +4716,12 @@ async function doGenerate(ctx) {
       if (updateGraph || p.canvas_w == null) { if (c.canvas_w != null) p.canvas_w = c.canvas_w; }
       if (updateGraph || p.canvas_h == null) { if (c.canvas_h != null) p.canvas_h = c.canvas_h; }
     }
+    if (p.widget === "dynamic_group") {
+      const tpl = (updateGraph || !Array.isArray(p.template)) ? c.template : p.template;
+      if (Array.isArray(tpl)) p.template = JSON.parse(JSON.stringify(tpl));
+      if (updateGraph || p.min == null) { if (c.min != null) p.min = c.min; }
+      if (updateGraph || p.max == null) { if (c.max != null) p.max = c.max; }
+    }
     return p;
   });
   // 保留原图时，新勾的参数必须真的存在于那张图里（后端也会拦，这里先给可读的提示）
@@ -4512,6 +4734,13 @@ async function doGenerate(ctx) {
         ctx.gen.disabled = false;
         ctx.gen.textContent = primary();
         return;
+      }
+      if (p.widget === "dynamic_group" && node.inputs && Object.keys(node.inputs).some((k) => {
+        if (!k.startsWith(p.input + ".")) return false;
+        const parts = k.slice(p.input.length + 1).split(".");
+        return parts.length === 2 && /^\d+$/.test(parts[0]) && !!parts[1];
+      })) {
+        continue;                         // 动态分组：图里是 group.<行>.<字段> 平铺键，有子键就算在
       }
       if (val === undefined) {
         ctx.err.textContent = t("Parameter \"{label}\" ({node}:{input}) does not exist in this app's graph. Uncheck it or update the graph from the current workflow.", { label: p.label, node: p.node, input: p.input });

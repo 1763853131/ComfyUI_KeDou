@@ -16,7 +16,8 @@ from . import apps, compat, groups, paths, state
 from .common import (DOM_HANDLES, _clean_label, _dom_handle, _panel_widget, _ref_parts,
                      _widget_values)
 from .registry import (build_object_info, widget_spec, _ctl_after_gen,
-                       _declared_widgets, _find_spec, _widget_index)
+                       _declared_widgets, _find_spec, _widget_index,
+                       dynamic_group_spec, dynamic_group_rows)
 from .state import _load_app_state, _state_path
 
 
@@ -266,6 +267,8 @@ def _suggest_widget(object_info: dict, class_type: str, name: str, node: dict = 
     if _prompt_usage_of(class_type, name):
         return "prompt"
     decl, cfg = _find_spec(object_info, class_type, name)
+    if isinstance(decl, str) and decl.startswith("COMFY_DYNAMICGROUP"):
+        return "dynamic_group"
     if decl in ("INT", "FLOAT"):
         return "number"
     if decl == "BOOLEAN":
@@ -323,6 +326,19 @@ def pack_candidates(source: str) -> dict:
         ctype = str(node.get("type") or "")
         wv = _widget_values(node)
         names = _declared_widgets(object_info, ctype) or _ui_widget_names(node)
+        # 动态分组（COMFY_DYNAMICGROUP_V3，如 LoadLoraModel.loras）：整组作为一个候选，
+        # 不再把 loras.0.lora_name 这类行内字段逐个列出来。
+        dgroups = {}
+        info = (object_info or {}).get(ctype) or {}
+        decl_in = info.get("input") or {}
+        for sec in ("required", "optional"):
+            for nm in (decl_in.get(sec) or {}):
+                dg = dynamic_group_spec(object_info, ctype, nm)
+                if dg:
+                    dgroups[nm] = dg
+        if dgroups:
+            names = [nm for nm in names
+                     if nm not in dgroups and not any(nm.startswith(g + ".") for g in dgroups)]
         # 被「提示词框」吸收的输入不再单独列为候选（否则应用里会出现两个用途下拉）
         absorbed = set()
         for nm in names:
@@ -378,6 +394,27 @@ def pack_candidates(source: str) -> dict:
                     udef = saved[_usk]
                 item["usage_default"] = udef
             out.append(item)
+        nid = str(node.get("id"))
+        for gname, dg in dgroups.items():
+            template = dg["template"]
+            rows = dynamic_group_rows(node, gname, template)
+            if not rows:
+                rows = [{f["id"]: f.get("default") for f in template}
+                        for _ in range(max(1, dg["min"]))]
+            _sk = "%s:%s" % (nid, gname)
+            if _sk in saved and isinstance(saved[_sk], list):
+                rows = saved[_sk]
+            out.append({
+                "node": nid,
+                "input": gname,
+                "label": dg["group_name"] or gname,
+                "node_type": ctype,
+                "widget": "dynamic_group",
+                "default": rows,
+                "template": template,
+                "min": dg["min"],
+                "max": dg["max"],
+            })
     return {"ok": True, "source": _src_rel(path), "candidates": out}
 
 
@@ -437,14 +474,27 @@ def _build_kapp(wf, decls, name, desc, saved, object_info=None, source=""):
         widget = str(p.get("widget") or "text")
         node = by_id.get(node_id)
         ctype = str((node or {}).get("type") or "")
-        default = _param_value(node, object_info, ctype, input_name, saved, node_id)
-        if node:
-            label = str(p.get("label") or _clean_label(node, input_name))
+        dg_spec = dynamic_group_spec(object_info, ctype, input_name) if widget == "dynamic_group" else None
+        dg_template = None
+        if widget == "dynamic_group":
+            dg_template = (dg_spec["template"] if dg_spec and dg_spec.get("template")
+                           else (p.get("template") if isinstance(p.get("template"), list) else []))
+            default = dynamic_group_rows(node, input_name, dg_template) if node else []
+            _sk = "%s:%s" % (node_id, input_name)
+            if _sk in saved and isinstance(saved[_sk], list):
+                default = saved[_sk]
+            elif not default and isinstance(p.get("default"), list):
+                default = p["default"]
         else:
-            label = str(p.get("label") or input_name)
+            default = _param_value(node, object_info, ctype, input_name, saved, node_id)
+        if node:
+            label = str(p.get("label") or (dg_spec["group_name"] if dg_spec else "")
+                        or _clean_label(node, input_name))
+        else:
+            label = str(p.get("label") or (dg_spec["group_name"] if dg_spec else "") or input_name)
         if widget == "bbox" and label.strip().lower() in _BBOX_INTERNAL_LABELS:
             label = "边界框"
-        spec = widget_spec(object_info, ctype, input_name)
+        spec = {"type": "DYNAMIC_GROUP"} if widget == "dynamic_group" else widget_spec(object_info, ctype, input_name)
         item = {
             "node": node_id,
             "input": input_name,
@@ -494,6 +544,16 @@ def _build_kapp(wf, decls, name, desc, saved, object_info=None, source=""):
                 uspec = widget_spec(object_info, ctype, usage)
                 if isinstance(uspec.get("options"), list) and uspec["options"]:
                     item["usage_options"] = uspec["options"]
+        if widget == "dynamic_group":
+            item["template"] = dg_template or []
+            for k in ("min", "max"):
+                v = p.get(k)
+                if not isinstance(v, (int, float)) or isinstance(v, bool):
+                    v = dg_spec.get(k) if dg_spec else None
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    item[k] = int(v)
+            if not isinstance(item.get("default"), list):
+                item["default"] = []
         kparams.append(item)
 
     outputs = [nid for nid, node in graph.items()
@@ -699,6 +759,11 @@ def _kapp_validate(graph: dict, params: list, object_info: dict):
         for wname, spec in req.items():
             if wname in inputs:
                 continue
+            # 动态分组：图里是 group.<行>.<字段> 平铺键，有子键就算有
+            if (isinstance(spec, (list, tuple)) and spec and isinstance(spec[0], str)
+                    and spec[0].startswith("COMFY_DYNAMICGROUP")
+                    and apps._dynamic_group_prefix_keys(inputs, wname)):
+                continue
             if not (isinstance(spec, (list, tuple)) and spec):
                 continue        # 声明解析不了的不强求，避免自造误报
             warns.append("节点 %s（%s）缺输入 %s —— 多数节点能容错；若运行时报缺这个输入，"
@@ -715,6 +780,12 @@ def _kapp_validate(graph: dict, params: list, object_info: dict):
             errs.append("参数「%s」指向的节点 %s 不在打包图里" % (shown, nid))
             continue
         node_inputs = node.get("inputs") or {}
+        if str(p.get("widget") or "") == "dynamic_group" and wname not in node_inputs:
+            # 动态分组：图里是 group.<行>.<字段> 平铺键，没有同名输入
+            if not apps._dynamic_group_prefix_keys(node_inputs, wname):
+                errs.append("参数「%s」（%s:%s）在打包图里找不到动态分组的行（%s.<行>.<字段>）"
+                            % (shown, nid, wname, wname))
+            continue
         val = node_inputs.get(wname)
         if wname not in node_inputs:
             errs.append("参数「%s」（%s:%s）不在打包图里 —— 画布上该输入是悬空连线，回画布修复后重新打包"
@@ -810,6 +881,11 @@ def save_kapp(name: str, desc, kapp, target: str = None, workflow=None) -> dict:
             usage = p.get("usage_input")
             if usage is not None and not isinstance(usage, str):
                 return {"ok": False, "error": "第 %d 个参数的 usage_input 必须是字符串" % (i + 1)}
+        if widget == "dynamic_group":
+            if p.get("template") is not None and not isinstance(p.get("template"), list):
+                return {"ok": False, "error": "第 %d 个参数（dynamic_group）的 template 必须是列表" % (i + 1)}
+            if p.get("default") is not None and not isinstance(p.get("default"), list):
+                return {"ok": False, "error": "第 %d 个参数（dynamic_group）的 default 必须是行数组" % (i + 1)}
     raw = str(name or "").strip()
     if not raw:
         return {"ok": False, "error": "应用名不能为空"}
