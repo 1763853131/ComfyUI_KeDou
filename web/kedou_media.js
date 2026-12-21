@@ -61,8 +61,12 @@ const CSS = [
   // right 由 alignLimitBar() 按「卡片右边缘」实测得出（卡片比底栏内缩 12px）。
   // top:0（不是垂直居中）：左边 KeDou 那个胶囊是 h-6，在 20px 底栏里是**顶对齐**、向下探 4px，
   // 居中摆的话会比它高 2px，两者高度就对不上了。
-  ".kd-limitbar{position:absolute;right:12px;top:0;",
+  ".kd-limitbar{position:absolute;right:12px;top:0;pointer-events:auto;",
   "display:flex;align-items:center;gap:6px;z-index:3;height:24px;}",
+  // 新前端（1.62+）节点底栏没了，KeDou 徽标挪到节点上方的 node-badges 栏（pointer-events:none）：
+  // 下拉跟着排进那一行 —— 静态流式、自身接管指针事件，不再绝对定位（否则永远挂不上底栏、悄悄消失）
+  ".kd-limitbar.kd-limitbar-inline{position:static;right:auto;top:auto;height:20px;margin-right:2px;}",
+  ".kd-limitbar.kd-limitbar-inline .kd-dd{height:20px;min-width:80px;}",
   ".kd-limitbar span{font-size:11px;white-space:nowrap;opacity:.85;flex:none;}",
   // 自绘下拉（外观照官方 combo）：原生 select 的弹层是系统画的，改不了圆角/搜索/勾选
   ".kd-dd{display:flex;align-items:center;gap:4px;height:24px;min-width:88px;box-sizing:border-box;",
@@ -1802,6 +1806,19 @@ const BUCKET_MIN = 512;
 function nodeFooterEl(node) {
   const card = node._kdUI && node._kdUI.card;
   if (!card) return null;
+  // 新前端（1.62+）：节点底栏取消，徽标（KeDou 胶囊）挪到节点外层的 [data-testid="node-badges"] 栏，
+  // 位置在 [data-node-id] 的直接子级。卡片到 [data-node-id] 的层级不止 6 层，要一路往上找。
+  let outer = card;
+  for (let i = 0; i < 12 && outer; i++) {
+    if (outer.getAttribute && outer.getAttribute("data-node-id") != null) break;
+    outer = outer.parentElement;
+  }
+  if (outer && outer.getAttribute && outer.getAttribute("data-node-id") != null) {
+    for (const child of outer.children) {
+      if (child.getAttribute && child.getAttribute("data-testid") === "node-badges") return child;
+    }
+  }
+  // 老前端：节点底栏是带 mt-auto h-5 的容器（找不到新徽标栏时退回）
   let el = card;
   for (let i = 0; i < 6 && el; i++) {
     el = el.parentElement;
@@ -2022,6 +2039,7 @@ function alignLimitBar(node) {
   const card = node._kdUI && node._kdUI.card;
   const foot = bar && bar.parentElement;
   if (!bar || !card || !foot) return;
+  if (bar.classList.contains("kd-limitbar-inline")) return;   // 新前端：徽标栏里流式排，不需要算内缩
   const fr = foot.getBoundingClientRect();
   const cr = card.getBoundingClientRect();
   const scale = card.offsetWidth ? (cr.width / card.offsetWidth) : 1;
@@ -2074,10 +2092,17 @@ function ensureLimitBar(node) {
   }
   const foot = nodeFooterEl(node);
   if (!foot) return false;
+  const inline = foot.getAttribute("data-testid") === "node-badges";
+  bar.classList.toggle("kd-limitbar-inline", inline);
   if (bar.parentElement !== foot) foot.appendChild(bar);
-  // 绝对定位的锚点：底栏本身要 relative（前端默认 static）
-  if (getComputedStyle(foot).position === "static") foot.style.position = "relative";
-  alignLimitBar(node);
+  if (!inline) {
+    // 绝对定位的锚点：底栏本身要 relative（前端默认 static）
+    if (getComputedStyle(foot).position === "static") foot.style.position = "relative";
+    alignLimitBar(node);
+  } else {
+    if (bar.style.right) bar.style.right = "";
+    delete bar.dataset.inset;
+  }
 
   // 语言切换 / 外部改状态后同步文案和当前值
   if (node.__kdLimitName) node.__kdLimitName.textContent = t("Alignment resolution");
