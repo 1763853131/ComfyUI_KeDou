@@ -12,120 +12,139 @@ import { kdToast, thumbUrl } from "./kedou_media.js";
 const CSS_ID = "kedou-seg2-css";
 const CSS = [
   ".ksg{position:fixed;z-index:100031;left:50%;top:50%;transform:translate(-50%,-50%);",
-  "width:min(1180px,calc(100vw - 24px));height:min(760px,calc(100vh - 24px));",
+  "width:min(1360px,calc(100vw - 32px));height:min(860px,calc(100vh - 32px));",
   "display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;",
   "background:var(--interface-panel-surface,#20222a);color:var(--fg-color,#e7e7ea);",
-  "border:1px solid var(--interface-stroke,#3a3a44);border-radius:14px;box-shadow:0 24px 64px rgba(0,0,0,.6);font:12px system-ui;}",
+  "border:1px solid var(--interface-stroke,#3a3a44);border-radius:16px;box-shadow:0 28px 72px rgba(0,0,0,.45);font:12px/1.45 system-ui;}",
   ".ksg *{box-sizing:border-box;}",
-  ".ksg-hd{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--interface-stroke,#3a3a44);flex:none;}",
-  ".ksg-title{font-size:14px;font-weight:650;flex:none;}",
-  ".ksg-meta{font-size:11px;color:var(--muted-foreground,#9a9aa5);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+  ".ksg [hidden]{display:none!important;}",
+  ".ksg input[type=checkbox],.ksg input[type=range]{accent-color:var(--fg-color,#888);}",
+  ".ksg button:focus-visible,.ksg select:focus-visible,.ksg input:focus-visible{outline:1px solid rgba(128,128,128,.55);outline-offset:1px;}",
+  ".ksg .kd-btn{font-size:11px;padding:4px 9px;border-radius:8px;border:1px solid transparent;background:transparent;color:inherit;}",
+  ".ksg .kd-btn:hover{background:rgba(128,128,128,.14);color:inherit;}",
+  ".ksg .kd-btn:disabled{opacity:.35;cursor:default;background:transparent;}",
+  ".ksg .kd-btn.ksg-ico{width:28px;height:28px;padding:0;display:inline-flex;align-items:center;justify-content:center;flex:none;border-color:transparent;}",
+  ".ksg-ico svg,.ksg-tabs svg{width:15px;height:15px;display:block;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;}",
+  ".ksg .kd-btn.ksg-ico.ksg-primary{background:rgba(128,128,128,.18);}",
+  ".ksg .kd-btn.ksg-ico.ksg-primary:hover{background:rgba(128,128,128,.28);}",
+  ".ksg .kd-btn.ksg-textbtn{border:0;background:transparent;padding:4px 6px;border-radius:0;color:var(--muted-foreground,#9a9aa5);}",
+  ".ksg .kd-btn.ksg-textbtn:hover{background:transparent;color:var(--fg-color,#e7e7ea);}",
+  ".ksg select{font:inherit;font-size:11px;padding:4px 24px 4px 11px;border-radius:999px;cursor:pointer;color:inherit;",
+  "border:1px solid rgba(128,128,128,.22);background-color:rgba(128,128,128,.08);appearance:none;-webkit-appearance:none;",
+  "background-image:url('data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22><path d=%22m6 9 6 6 6-6%22 fill=%22none%22 stroke=%22%239a9aa5%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/></svg>');",
+  "background-repeat:no-repeat;background-position:right 8px center;background-size:9px;}",
+  ".ksg select:hover{border-color:rgba(128,128,128,.45);}",
+  ".ksg select option{background:var(--interface-panel-surface,#20222a);color:var(--fg-color,#e7e7ea);}",
+  ".ksg .kd-btn.kd-p{background:rgba(128,128,128,.18);border-color:transparent;color:inherit;font-weight:600;padding:5px 12px;border-radius:9px;}",
+  ".ksg .kd-btn.kd-p:hover{background:rgba(128,128,128,.28);}",
+  ".ksg-hd{display:flex;align-items:center;gap:10px;padding:12px 18px;flex:none;}",
+  ".ksg-title{font-size:15px;font-weight:650;flex:none;letter-spacing:.01em;}",
+  ".ksg-meta{font-size:11px;color:var(--muted-foreground,#9a9aa5);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
+  "padding:2px 9px;border-radius:999px;background:rgba(128,128,128,.1);}",
   ".ksg-grow{flex:1;min-width:0;}",
-  ".ksg-body{flex:1;min-height:0;display:grid;grid-template-columns:minmax(360px,42%) minmax(0,1fr);}",
-  ".ksg-left{padding:12px 16px;border-right:1px solid var(--interface-stroke,#3a3a44);display:flex;flex-direction:column;gap:8px;min-height:0;overflow:auto;}",
-  ".ksg-video{width:100%;aspect-ratio:16/9;max-height:46%;background:#111;border-radius:8px;display:block;",
-  "object-fit:contain;flex:0 0 auto;min-height:120px;cursor:pointer;}",
-  ".ksg-seek{width:100%;margin:0;height:16px;cursor:pointer;flex:0 0 auto;accent-color:var(--p-primary-color,#4a7dff);}",
+  ".ksg-body{flex:1;min-height:0;display:grid;grid-template-columns:minmax(420px,46%) minmax(0,1fr);}",
+  ".ksg-left{padding:10px 16px 14px;display:flex;flex-direction:column;gap:10px;justify-content:flex-start;min-height:0;overflow:hidden;}",
+  ".ksg-video{width:100%;flex:1 1 0;min-height:160px;background:#0d0d10;border-radius:10px;display:block;",
+  "object-fit:contain;cursor:pointer;}",
+  ".ksg-seek{width:100%;margin:0;height:16px;cursor:pointer;flex:0 0 auto;accent-color:var(--fg-color,#888);}",
   ".ksg-row{display:flex;align-items:center;gap:8px;}",
   ".ksg-time{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;}",
-  ".ksg-insp{border:1px solid var(--interface-stroke,#3a3a44);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;}",
+  ".ksg-insp{border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;background:rgba(128,128,128,.06);}",
   ".ksg-insp-hd{display:flex;align-items:center;gap:8px;}",
   ".ksg-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;}",
   ".ksg-fields label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--muted-foreground,#9a9aa5);}",
-  ".ksg-fields input{width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;padding:3px 6px;",
-  "border-radius:6px;border:1px solid var(--border-color,#3a3a44);background:transparent;color:inherit;}",
-  ".ksg-right{padding:12px 16px;display:flex;flex-direction:column;gap:12px;min-height:0;min-width:0;}",
-  ".ksg-tools{display:flex;align-items:center;gap:8px;flex:none;}",
-  ".ksg-tabs{display:inline-flex;border:1px solid var(--border-color,#3a3a44);border-radius:8px;overflow:hidden;flex:none;}",
-  ".ksg-tabs button{border:0;background:transparent;color:inherit;font:inherit;font-size:11px;padding:3px 10px;cursor:pointer;}",
-  ".ksg-tabs button.on{background:var(--p-primary-color,#4a7dff);color:#fff;}",
-  ".ksg-wall{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));",
-  "grid-auto-rows:max-content;gap:12px;align-content:start;}",
-  ".ksg-card{border:1px solid var(--border-color,#3a3a44);border-radius:8px;overflow:hidden;cursor:pointer;background:rgba(0,0,0,.18);}",
-  ".ksg-card.on{border-color:var(--p-primary-color,#4a7dff);box-shadow:0 0 0 1px var(--p-primary-color,#4a7dff) inset;}",
-  ".ksg-card.cur{outline:1px dashed var(--fg-color,#e7e7ea);outline-offset:2px;}",
+  ".ksg-fields input{width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;padding:4px 6px;",
+  "border-radius:7px;border:1px solid rgba(128,128,128,.22);background:transparent;color:inherit;}",
+  ".ksg-right{padding:10px 16px 14px;display:flex;flex-direction:column;gap:12px;min-height:0;min-width:0;}",
+  ".ksg-tools{display:flex;align-items:center;gap:8px;flex:none;flex-wrap:wrap;row-gap:6px;}",
+  ".ksg-tabs{display:inline-flex;border-radius:9px;overflow:hidden;flex:none;background:rgba(128,128,128,.08);}",
+  ".ksg-tabs button{border:0;background:transparent;color:inherit;font:inherit;width:32px;height:26px;padding:0;cursor:pointer;",
+  "display:inline-flex;align-items:center;justify-content:center;}",
+  ".ksg-tabs button.on{background:rgba(128,128,128,.22);}",
+  ".ksg-wall{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));",
+  "grid-auto-rows:max-content;gap:12px;align-content:start;padding:1px;",
+  "scrollbar-width:thin;scrollbar-color:rgba(128,128,128,.35) transparent;}",
+  ".ksg-wall::-webkit-scrollbar,.ksg-tl::-webkit-scrollbar{width:8px;height:8px;}",
+  ".ksg-wall::-webkit-scrollbar-button,.ksg-tl::-webkit-scrollbar-button{display:none;width:0;height:0;}",
+  ".ksg-wall::-webkit-scrollbar-thumb,.ksg-tl::-webkit-scrollbar-thumb{background:rgba(128,128,128,.35);border-radius:4px;}",
+  ".ksg-wall::-webkit-scrollbar-track,.ksg-tl::-webkit-scrollbar-track{background:transparent;}",
+  ".ksg-wall.empty{display:flex;align-items:stretch;}",
+  ".ksg-card{border-radius:10px;overflow:hidden;cursor:pointer;background:rgba(128,128,128,.07);transition:background .12s;}",
+  ".ksg-card:hover{background:rgba(128,128,128,.12);}",
+  ".ksg-card.on{background:rgba(128,128,128,.2);}",
+  ".ksg-card.cur{outline:1px dashed rgba(128,128,128,.6);outline-offset:2px;}",
   ".ksg-card.silent{opacity:.45;}",
-  ".ksg-cover{position:relative;aspect-ratio:16/9;background:#181820;}",
+  ".ksg-cover{position:relative;aspect-ratio:16/9;background:#0d0d10;}",
   ".ksg-img{display:block;width:100%;height:100%;object-fit:cover;}",
   ".ksg-no{position:absolute;left:6px;top:6px;font-size:11px;padding:0 5px;border-radius:4px;background:rgba(0,0,0,.6);color:#fff;}",
-  ".ksg-chk{position:absolute;right:6px;top:6px;width:16px;height:16px;border-radius:50%;background:var(--p-primary-color,#4a7dff);",
-  "color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center;}",
+  ".ksg-chk{position:absolute;right:6px;top:6px;width:16px;height:16px;border-radius:50%;background:var(--fg-color,#e7e7ea);",
+  "color:var(--interface-panel-surface,#20222a);font-size:11px;display:flex;align-items:center;justify-content:center;}",
   ".ksg-dur{position:absolute;right:6px;bottom:6px;font-size:11px;padding:0 5px;border-radius:4px;background:rgba(0,0,0,.6);",
   "color:#fff;font-family:ui-monospace,Menlo,Consolas,monospace;}",
   ".ksg-acts{position:absolute;left:6px;bottom:6px;display:none;gap:4px;}",
   ".ksg-card:hover .ksg-acts{display:flex;}",
-  ".ksg-acts button{font-size:10.5px;padding:2px 6px;border-radius:5px;border:1px solid rgba(255,255,255,.35);",
-  "background:rgba(0,0,0,.6);color:#fff;cursor:pointer;}",
-  ".ksg-meta{padding:6px 8px;font-size:11px;font-family:ui-monospace,Menlo,Consolas,monospace;",
+  ".ksg .ksg-acts .kd-btn.ksg-ico{width:24px;height:24px;background:rgba(0,0,0,.6);color:#fff;border-color:rgba(255,255,255,.3);}",
+  ".ksg .ksg-acts .kd-btn.ksg-ico:hover{background:rgba(0,0,0,.75);}",
+  ".ksg-acts .ksg-ico svg{width:13px;height:13px;}",
+  ".ksg-cmeta{padding:6px 8px;font-size:11px;font-family:ui-monospace,Menlo,Consolas,monospace;",
   "color:var(--muted-foreground,#9a9aa5);display:flex;justify-content:space-between;gap:6px;}",
-  ".ksg-empty{grid-column:1/-1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;",
-  "padding:36px 16px;text-align:center;color:var(--muted-foreground,#9a9aa5);}",
-  ".ksg-tlbar{display:flex;flex-direction:column;gap:0;padding:8px 16px 10px;border-top:1px solid var(--interface-stroke,#3a3a44);flex:none;}",
-  ".ksg-tlhead{display:flex;align-items:center;gap:10px;padding-bottom:8px;}",
-  ".ksg-prec{display:inline-flex;align-items:center;gap:6px;flex:none;}",
-  ".ksg-prec>span{font-size:11px;color:var(--muted-foreground,#9a9aa5);}",
-  ".ksg-prec select{font:inherit;font-size:11px;padding:4px 8px;border-radius:8px;cursor:pointer;",
-  "border:1px solid var(--border-color,#3a3a44);background:transparent;color:inherit;}",
-  ".ksg-tl{flex:0 0 auto;width:100%;min-width:0;overflow-x:auto;overflow-y:hidden;}",
+  ".ksg-empty{flex:1;width:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;",
+  "min-height:300px;padding:44px 20px;text-align:center;color:var(--muted-foreground,#9a9aa5);",
+  "border-radius:12px;background:rgba(128,128,128,.04);}",
+  ".ksg-tlbar{display:flex;flex-direction:column;gap:8px;padding:4px 16px 10px;flex:none;}",
+  ".ksg-tlhead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;row-gap:8px;}",
+  ".ksg-prec{display:inline-flex;align-items:center;gap:5px;flex:none;}",
+  ".ksg-prec[hidden]{display:none;}",
+  ".ksg-prec>span{font-size:11px;color:var(--muted-foreground,#9a9aa5);white-space:nowrap;}",
+  ".ksg-prec input{font:inherit;font-size:11px;padding:3px 5px;border-radius:8px;",
+  "border:1px solid rgba(128,128,128,.22);background:transparent;color:inherit;width:48px;text-align:right;}",
+  ".ksg-prec input[type=range]{width:80px;padding:0;border:0;background:transparent;text-align:left;accent-color:var(--fg-color,#888);}",
+  ".ksg-prec input[type=checkbox]{width:auto;padding:0;border:0;background:transparent;accent-color:var(--fg-color,#888);}",
+  ".ksg-tl{flex:0 0 auto;width:100%;min-width:0;overflow-x:auto;overflow-y:hidden;",
+  "scrollbar-width:thin;scrollbar-color:rgba(128,128,128,.35) transparent;}",
   ".ksg-tl-inner{position:relative;min-width:100%;padding-bottom:2px;user-select:none;}",
-  ".ksg-ruler{position:relative;height:18px;border-bottom:1px solid var(--border-color,#3a3a44);}",
-  ".ksg-tick{position:absolute;top:0;bottom:0;border-left:1px solid var(--border-color,#3a3a44);padding-left:4px;",
+  ".ksg-ruler{position:relative;height:18px;}",
+  ".ksg-tick{position:absolute;top:0;bottom:0;border-left:1px solid rgba(128,128,128,.22);padding-left:4px;",
   "font-size:10px;line-height:18px;color:var(--muted-foreground,#9a9aa5);white-space:nowrap;pointer-events:none;}",
-  ".ksg-tick.minor{border-left-color:rgba(128,128,128,.25);}",
-  ".ksg-blks{position:relative;display:flex;gap:2px;height:44px;margin-top:4px;}",
-  ".ksg-blk{position:relative;background:rgba(128,128,128,.22);border:1px solid var(--border-color,#3a3a44);",
-  "border-radius:6px;cursor:pointer;min-width:2px;overflow:hidden;}",
-  ".ksg-blk:hover{border-color:var(--fg-color,#e7e7ea);}",
-  ".ksg-blk.on{background:rgba(74,125,255,.28);border-color:var(--p-primary-color,#4a7dff);}",
+  ".ksg-tick.minor{border-left-color:rgba(128,128,128,.12);}",
+  ".ksg-blks{position:relative;display:flex;gap:3px;height:46px;margin-top:4px;}",
+  ".ksg-blk{position:relative;background:rgba(128,128,128,.16);border-radius:7px;cursor:pointer;min-width:2px;overflow:hidden;",
+  "transition:background .12s;}",
+  ".ksg-blk:hover{background:rgba(128,128,128,.26);}",
+  ".ksg-blk.on{background:rgba(128,128,128,.38);}",
   ".ksg-blk.cur{box-shadow:0 0 0 1px var(--fg-color,#e7e7ea) inset;}",
-  ".ksg-blk>span{position:absolute;left:5px;top:3px;font-size:10px;color:var(--fg-color,#e7e7ea);",
-  "text-shadow:0 1px 2px rgba(0,0,0,.8);pointer-events:none;white-space:nowrap;}",
-  ".ksg-sil{position:relative;height:8px;margin-top:4px;background:rgba(0,0,0,.25);border-radius:4px;}",
+  ".ksg-blk>span{position:absolute;left:5px;top:3px;font-size:10px;color:inherit;pointer-events:none;white-space:nowrap;}",
+  ".ksg-sil{position:relative;height:8px;margin-top:4px;background:rgba(128,128,128,.12);border-radius:4px;}",
   ".ksg-sil i{position:absolute;top:0;height:8px;background:repeating-linear-gradient(45deg,",
-  "rgba(160,160,170,.55) 0 3px,transparent 3px 6px);border-radius:4px;}",
-  ".ksg-ph{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--p-primary-color,#4a7dff);",
+  "rgba(128,128,128,.4) 0 3px,transparent 3px 6px);border-radius:4px;}",
+  ".ksg-ph{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--fg-color,#e7e7ea);",
   "pointer-events:none;z-index:3;}",
   ".ksg-ph::before{content:\"\";position:absolute;left:-5px;top:0;width:12px;height:10px;",
-  "background:var(--p-primary-color,#4a7dff);border-radius:3px 3px 6px 6px;}",
-  ".ksg-drag{position:absolute;top:22px;height:44px;background:rgba(74,125,255,.3);",
-  "border:1px solid var(--p-primary-color,#4a7dff);border-radius:6px;pointer-events:none;z-index:2;}",
+  "background:var(--fg-color,#e7e7ea);border-radius:3px 3px 6px 6px;}",
+  ".ksg-drag{position:absolute;top:22px;height:46px;background:rgba(128,128,128,.25);",
+  "border-radius:7px;pointer-events:none;z-index:2;}",
+  ".ksg-zoom{display:inline-flex;align-items:center;gap:2px;flex:none;}",
+  ".ksg-zoom input[type=range]{width:64px;height:16px;margin:0 2px;padding:0;border:0;background:transparent;cursor:pointer;accent-color:var(--fg-color,#888);}",
   ".ksg-prog{display:flex;align-items:center;gap:8px;flex:none;}",
-  ".ksg-prog progress{width:110px;height:6px;}",
-  ".ksg-ft{display:flex;align-items:center;gap:12px;padding:10px 16px;border-top:1px solid var(--interface-stroke,#3a3a44);flex:none;}",
+  ".ksg-prog progress{width:110px;height:6px;accent-color:var(--fg-color,#888);}",
+  ".ksg-ft{display:flex;align-items:center;gap:10px;padding:4px 16px 12px;flex:none;}",
   ".ksg-count{font-weight:650;flex:none;}",
   ".ksg-hint{font-size:11px;color:var(--muted-foreground,#9a9aa5);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
-  ".ksg-set{position:absolute;right:16px;top:46px;z-index:4;width:320px;max-height:calc(100% - 70px);overflow:auto;",
-  "background:var(--interface-panel-surface,#20222a);border:1px solid var(--interface-stroke,#3a3a44);border-radius:12px;",
-  "padding:12px 14px;display:flex;flex-direction:column;gap:10px;box-shadow:0 12px 32px rgba(0,0,0,.45);}",
-  ".ksg-set[hidden]{display:none;}",
-  ".ksg-set h4{margin:0;font-size:12px;font-weight:650;}",
-  ".ksg-opt{border:1px solid var(--border-color,#3a3a44);border-radius:8px;overflow:hidden;}",
-  ".ksg-opt button{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--border-color,#3a3a44);",
-  "background:transparent;color:inherit;font:inherit;padding:8px 10px;cursor:pointer;}",
-  ".ksg-opt button:last-child{border-bottom:0;}",
-  ".ksg-opt button.on{background:rgba(74,125,255,.16);}",
-  ".ksg-opt b{display:block;font-size:12px;font-weight:600;}",
-  ".ksg-opt span{display:block;font-size:11px;color:var(--muted-foreground,#9a9aa5);}",
-  ".ksg-set details{border-top:1px solid var(--border-color,#3a3a44);padding-top:8px;}",
-  ".ksg-set summary{cursor:pointer;font-size:12px;font-weight:600;}",
-  ".ksg-f{display:flex;align-items:center;gap:8px;padding:6px 0;}",
-  ".ksg-f>span:first-child{flex:1;}",
-  ".ksg-set input[type=number],.ksg-set select{font:inherit;font-size:11px;padding:3px 6px;border-radius:6px;",
-  "border:1px solid var(--border-color,#3a3a44);background:transparent;color:inherit;}",
-  ".ksg-set input[type=number]{width:64px;text-align:right;}",
   ".ksg-note{font-size:11px;color:var(--muted-foreground,#9a9aa5);}",
-  ".ksg-kbd{font-size:11px;color:var(--muted-foreground,#9a9aa5);line-height:1.7;}",
 ];
-
-// 精度档位只暴露「快慢与代价」，引擎名和权重体积只在选项副标题里出现。
+// 精度档位标出对应模型名（TransNetV2 / OmniShotCut）；不写「推荐」，由用户自己选。
 const PRECISION = [
-  { value: "fast", label: "Fast", note: "Frame difference · instant · no download", threshold: 0.22 },
-  { value: "balanced", label: "Balanced (recommended)", note: "TransNetV2 · 31MB · downloads on first use", threshold: 0.5 },
-  { value: "high", label: "High precision", note: "OmniShotCut · 202MB · slowest and most accurate", threshold: 0.5 },
+  { value: "fast", label: "Fast · frame difference", note: "Frame difference · instant · no download", threshold: 0.22 },
+  { value: "balanced", label: "Balanced · TransNetV2", note: "TransNetV2 · 31MB · downloads on first use", threshold: 0.5 },
+  { value: "high", label: "High precision · OmniShotCut", note: "OmniShotCut · 202MB · slowest and most accurate", threshold: 0.5 },
 ];
 const ENGINE = { fast: "fast", balanced: "transnet", high: "omnishotcut" };
 const ZOOMS = [1, 2, 4, 8];
 const MIN_LEN = 0.05;            // 片段最短时长（秒）
+const DEFAULT_SETTINGS = {
+  precision: "balanced", sensitivity: 0.5, minShot: 0.5, maxDur: 0,
+  seconds: 15, tail: "keep", skipSilence: false, precise: false,
+};
 
 let activePanel = null;
 
@@ -185,12 +204,40 @@ function stageText(job) {
   return labels[raw.toLowerCase()] || labels[job.status] || t("Analyzing");
 }
 
-function button(label, cls = "kd-btn") {
+// 图标：与旧面板 SEG_ICONS 同一套线条风格（24 视口、无填充、currentColor 描边）。
+const ICONS = {
+  history: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 8v4l3 2"/></svg>',
+  close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>',
+  play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zM14 5h4v14h-4z"/></svg>',
+  eye: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 10v7M14 10v7"/></svg>',
+  grid: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>',
+  checkSquare: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8.5 12 2.5 2.5 4.5-5.5"/></svg>',
+  check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>',
+  deselect: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></svg>',
+  film: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  cut: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="m8.2 8.2 11.3 7.6M8.2 15.8 19.5 8.2"/></svg>',
+  reset: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg>',
+  minus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  export: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5"/></svg>',
+  add: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+};
+
+function iconButton(icon, label, cls = "kd-btn ksg-ico") {
   const el = document.createElement("button");
   el.type = "button";
   el.className = cls;
-  el.textContent = label;
+  el.innerHTML = ICONS[icon] || "";
+  if (label) { el.title = label; el.setAttribute("aria-label", label); }
   return el;
+}
+
+function setLabel(el, label) {
+  el.title = label;
+  el.setAttribute("aria-label", label);
 }
 
 export function closeSegPanel() {
@@ -208,12 +255,12 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
     selected: new Set(),
     currentId: "",
     silences: [],
-    jobId: null, busy: false, timer: null, coverToken: 0,
+    jobId: null, jobKind: "", busy: false, timer: null, coverToken: 0,
     filter: "all", sort: "time", zoom: 1,
     markIn: null,
     seq: 0,
     closed: false,
-    settings: { precision: "balanced", sensitivity: 0.5, minShot: 0.5, maxDur: 0, skipSilence: false, precise: false },
+    settings: { mode: "shot", ...DEFAULT_SETTINGS },
   };
   const cards = new Map();
   const order = new Map();   // 片段 id -> 时间顺序序号
@@ -228,10 +275,9 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
   const title = document.createElement("span"); title.className = "ksg-title"; title.textContent = t("Long video segmentation");
   const meta = document.createElement("span"); meta.className = "ksg-meta"; meta.textContent = src.name;
   const grow = document.createElement("span"); grow.className = "ksg-grow";
-  const legacy = button(t("Legacy panel"));
-  const settingsBtn = button(t("Settings"), "kd-btn ksg-setbtn");
-  const closeBtn = button(t("Close"));
-  hd.append(title, meta, grow, legacy, settingsBtn, closeBtn);
+  const legacy = iconButton("history", t("Legacy panel"));
+  const closeBtn = iconButton("close", t("Close"));
+  hd.append(title, meta, grow, legacy, closeBtn);
 
   // ---- 左栏：预览 + 检查器 ----
   const left = document.createElement("div"); left.className = "ksg-left";
@@ -239,12 +285,12 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
   video.className = "ksg-video"; video.src = viewUrl(src);
   video.preload = "metadata"; video.muted = true; video.playsInline = true; video.controls = false;
   const playRow = document.createElement("div"); playRow.className = "ksg-row";
-  const playBtn = button(t("Play"));
+  const playBtn = iconButton("play", t("Play"));
   const timeText = document.createElement("span"); timeText.className = "ksg-time"; timeText.textContent = "0:00.00 / 0:00.00";
   const rowGrow = document.createElement("span"); rowGrow.className = "ksg-grow";
   const loopLabel = document.createElement("label"); loopLabel.className = "ksg-note";
   loopLabel.style.display = "flex"; loopLabel.style.alignItems = "center"; loopLabel.style.gap = "4px";
-  const loopBox = document.createElement("input"); loopBox.type = "checkbox";
+  const loopBox = document.createElement("input"); loopBox.type = "checkbox"; loopBox.checked = true;
   loopLabel.append(loopBox, document.createTextNode(t("Loop current segment")));
   playRow.append(playBtn, timeText, rowGrow, loopLabel);
   // 可拖动的进度条：原生 video 控件被关掉了，这里补一个等价的拖动入口。
@@ -272,8 +318,8 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
   const outInput = makeField(t("Out"));
   const durInput = makeField(t("Duration"));
   const inspActs = document.createElement("div"); inspActs.className = "ksg-row";
-  const previewSegBtn = button(t("Preview segment"));
-  const deleteSegBtn = button(t("Delete"));
+  const previewSegBtn = iconButton("eye", t("Preview segment"));
+  const deleteSegBtn = iconButton("trash", t("Delete"));
   inspActs.append(previewSegBtn, deleteSegBtn);
   insp.append(inspHd, fields, inspActs);
   left.append(video, seekBar, playRow, insp);
@@ -282,17 +328,23 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
   const right = document.createElement("div"); right.className = "ksg-right";
   const tools = document.createElement("div"); tools.className = "ksg-tools";
   const tabs = document.createElement("div"); tabs.className = "ksg-tabs";
-  const tabAll = button("", ""); tabAll.type = "button";
-  const tabSel = button("", ""); tabSel.type = "button";
+  const tabAll = iconButton("grid", t("All {n}", { n: 0 }), "");
+  const tabSel = iconButton("checkSquare", t("Selected {n}", { n: 0 }), "");
   tabs.append(tabAll, tabSel);
   const toolsGrow = document.createElement("span"); toolsGrow.className = "ksg-grow";
   const sortSel = document.createElement("select");
   for (const [value, label] of [["time", t("Time order")], ["duration", t("Longest first")], ["sharp", t("Sharpest first")]]) {
     const option = document.createElement("option"); option.value = value; option.textContent = label; sortSel.appendChild(option);
   }
-  const selectAllBtn = button(t("Select all"));
-  const clearBtn = button(t("Clear"));
-  tools.append(tabs, toolsGrow, sortSel, selectAllBtn, clearBtn);
+  const selectAllBtn = document.createElement("button");
+  selectAllBtn.type = "button"; selectAllBtn.className = "kd-btn ksg-textbtn"; selectAllBtn.textContent = t("Select all");
+  const clearBtn = document.createElement("button");
+  clearBtn.type = "button"; clearBtn.className = "kd-btn ksg-textbtn"; clearBtn.textContent = t("Clear");
+  // 主操作「检测镜头 / 按时长分段」固定在片段墙右上角，用文字按钮，不藏进下方时间轴条。
+  const detectBtn = document.createElement("button");
+  detectBtn.type = "button"; detectBtn.className = "kd-btn kd-p";
+  detectBtn.textContent = t("Detect shots");
+  tools.append(tabs, toolsGrow, sortSel, selectAllBtn, clearBtn, detectBtn);
   const wall = document.createElement("div"); wall.className = "ksg-wall";
   right.append(tools, wall);
 
@@ -302,8 +354,11 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
   // ---- 通栏时间轴 ----
   const tlbar = document.createElement("div"); tlbar.className = "ksg-tlbar";
   const tlhead = document.createElement("div"); tlhead.className = "ksg-tlhead";
-  const detectBtn = button(t("Detect shots"), "kd-btn kd-p");
-  // 检测精度直接暴露在检测按钮旁：它是唯一会显著改变结果的选择，不该藏进设置。
+  const modeTabs = document.createElement("div"); modeTabs.className = "ksg-tabs";
+  const modeShot = iconButton("film", t("By shot"), "");
+  const modeDur = iconButton("clock", t("By duration"), "");
+  modeTabs.append(modeShot, modeDur);
+  // 检测精度直接暴露在时间轴条上；选项只写档位和模型名，不写「推荐」。
   const precWrap = document.createElement("label"); precWrap.className = "ksg-prec";
   const precText = document.createElement("span"); precText.textContent = t("Detection precision");
   const precSel = document.createElement("select");
@@ -313,15 +368,63 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
     precSel.appendChild(opt);
   }
   precWrap.append(precText, precSel);
+  // 灵敏度也放到外面，和检测精度并排；按时长分段时与精度一起隐藏。
+  const sensWrap = document.createElement("label"); sensWrap.className = "ksg-prec";
+  const sensLabel = document.createElement("span"); sensLabel.textContent = t("Sensitivity");
+  const sensInput = document.createElement("input");
+  sensInput.type = "range"; sensInput.min = "0.05"; sensInput.max = "0.95"; sensInput.step = "0.05";
+  const sensValue = document.createElement("span"); sensValue.className = "ksg-time"; sensValue.style.width = "30px"; sensValue.style.textAlign = "right";
+  sensWrap.append(sensLabel, sensInput, sensValue);
+  const durWrap = document.createElement("label"); durWrap.className = "ksg-prec";
+  const durText = document.createElement("span"); durText.textContent = t("Seconds per segment");
+  const secondsInput = document.createElement("input");
+  secondsInput.type = "number"; secondsInput.min = "0.5"; secondsInput.max = "600"; secondsInput.step = "0.1"; secondsInput.value = "15";
+  const tailText = document.createElement("span"); tailText.textContent = t("Tail handling");
+  const tailSel = document.createElement("select");
+  for (const [value, label] of [["keep", t("Keep tail")], ["merge", t("Merge tail into previous")], ["drop", t("Drop tail")]]) {
+    const opt = document.createElement("option"); opt.value = value; opt.textContent = label; tailSel.appendChild(opt);
+  }
+  durWrap.append(durText, secondsInput, tailText, tailSel);
   const prog = document.createElement("div"); prog.className = "ksg-prog"; prog.hidden = true;
   const progBar = document.createElement("progress"); progBar.max = 100; progBar.value = 0;
   const progText = document.createElement("span"); progText.className = "ksg-note";
-  const cancelBtn = button(t("Cancel task"));
+  const cancelBtn = iconButton("close", t("Cancel task"));
   prog.append(progBar, progText, cancelBtn);
   const tlGrow = document.createElement("span"); tlGrow.className = "ksg-grow";
-  const zoomOut = button("−"); zoomOut.setAttribute("aria-label", t("Zoom out"));
-  const zoomIn = button("+"); zoomIn.setAttribute("aria-label", t("Zoom in"));
-  tlhead.append(detectBtn, precWrap, prog, tlGrow, zoomOut, zoomIn);
+  const zoomOut = iconButton("minus", t("Zoom out"));
+  const zoomSlider = document.createElement("input");
+  zoomSlider.type = "range"; zoomSlider.className = "ksg-zoom-slider";
+  zoomSlider.min = "0"; zoomSlider.max = String(ZOOMS.length - 1); zoomSlider.step = "1"; zoomSlider.value = "0";
+  zoomSlider.setAttribute("aria-label", t("Timeline zoom"));
+  const zoomIn = iconButton("plus", t("Zoom in"));
+  const zoomWrap = document.createElement("div"); zoomWrap.className = "ksg-zoom";
+  zoomWrap.append(zoomOut, zoomSlider, zoomIn);
+  // ---- 工具条参数：原来在设置抽屉里的项也直接排在同一行 ----
+  const minWrap = document.createElement("label"); minWrap.className = "ksg-prec";
+  const minLabel = document.createElement("span"); minLabel.textContent = t("Minimum shot seconds");
+  const minInput = document.createElement("input");
+  minInput.type = "number"; minInput.min = "0.2"; minInput.max = "30"; minInput.step = "0.1";
+  minWrap.append(minLabel, minInput);
+  const maxWrap = document.createElement("label"); maxWrap.className = "ksg-prec";
+  const maxLabel = document.createElement("span"); maxLabel.textContent = t("Maximum duration");
+  const maxSel = document.createElement("select");
+  for (const [value, label] of [[0, t("No limit")], [5, t("{n} seconds", { n: 5 })], [10, t("{n} seconds", { n: 10 })],
+    [15, t("{n} seconds", { n: 15 })], [30, t("{n} seconds", { n: 30 })]]) {
+    const option = document.createElement("option"); option.value = String(value); option.textContent = label; maxSel.appendChild(option);
+  }
+  maxWrap.title = t("Longer shots are split again at this length");
+  maxWrap.append(maxLabel, maxSel);
+  const silWrap = document.createElement("label"); silWrap.className = "ksg-prec";
+  const silBox = document.createElement("input"); silBox.type = "checkbox";
+  const silLabel = document.createElement("span"); silLabel.textContent = t("Skip silent segments");
+  silWrap.append(silBox, silLabel);
+  const preciseWrap = document.createElement("label"); preciseWrap.className = "ksg-prec";
+  const preciseBox = document.createElement("input"); preciseBox.type = "checkbox";
+  const preciseLabel = document.createElement("span"); preciseLabel.textContent = t("Frame-accurate trimming");
+  preciseWrap.title = t("Re-encodes for frame-accurate edges; slower than the default stream copy");
+  preciseWrap.append(preciseBox, preciseLabel);
+  const resetBtn = iconButton("reset", t("Restore defaults"));
+  tlhead.append(modeTabs, precWrap, sensWrap, durWrap, minWrap, maxWrap, silWrap, preciseWrap, resetBtn, prog, tlGrow, zoomWrap);
 
   const tl = document.createElement("div"); tl.className = "ksg-tl";
   const tlInner = document.createElement("div"); tlInner.className = "ksg-tl-inner";
@@ -338,60 +441,16 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
   const countText = document.createElement("span"); countText.className = "ksg-count";
   const hintText = document.createElement("span"); hintText.className = "ksg-hint";
   const ftGrow = document.createElement("span"); ftGrow.className = "ksg-grow";
-  const clearSelBtn = button(t("Clear selection"));
-  const addBtn = button(t("Add to node"), "kd-btn kd-p");
-  ft.append(countText, hintText, ftGrow, clearSelBtn, addBtn);
+  // 底栏三个动作保留文字按钮：加入节点 / 导出片段 / 清空选择。
+  const clearSelBtn = document.createElement("button");
+  clearSelBtn.type = "button"; clearSelBtn.className = "kd-btn"; clearSelBtn.textContent = t("Clear selection");
+  const exportBtn = document.createElement("button");
+  exportBtn.type = "button"; exportBtn.className = "kd-btn"; exportBtn.textContent = t("Export segments");
+  const addBtn = document.createElement("button");
+  addBtn.type = "button"; addBtn.className = "kd-btn kd-p"; addBtn.textContent = t("Add to node");
+  ft.append(countText, hintText, ftGrow, clearSelBtn, exportBtn, addBtn);
 
-  // ---- 设置抽屉（精度已移到时间轴工具条，这里只放低频参数）----
-  const set = document.createElement("div"); set.className = "ksg-set"; set.hidden = true;
-  const setTitle = document.createElement("h4"); setTitle.textContent = t("Settings");
-  const adv = document.createElement("details");
-  const advSum = document.createElement("summary"); advSum.textContent = t("Advanced parameters");
-  adv.appendChild(advSum);
-  const sensRow = document.createElement("div"); sensRow.className = "ksg-f";
-  const sensLabel = document.createElement("span"); sensLabel.textContent = t("Sensitivity");
-  const sensInput = document.createElement("input");
-  sensInput.type = "range"; sensInput.min = "0.05"; sensInput.max = "0.95"; sensInput.step = "0.05";
-  const sensValue = document.createElement("span"); sensValue.className = "ksg-time"; sensValue.style.width = "30px"; sensValue.style.textAlign = "right";
-  sensRow.append(sensLabel, sensInput, sensValue);
-  const sensNote = document.createElement("div"); sensNote.className = "ksg-note"; sensNote.textContent = t("Higher → more shots");
-  const minRow = document.createElement("div"); minRow.className = "ksg-f";
-  const minLabel = document.createElement("span"); minLabel.textContent = t("Minimum shot seconds");
-  const minInput = document.createElement("input");
-  minInput.type = "number"; minInput.min = "0.2"; minInput.max = "30"; minInput.step = "0.1";
-  minRow.append(minLabel, minInput);
-  const maxRow = document.createElement("div"); maxRow.className = "ksg-f";
-  const maxLabel = document.createElement("span"); maxLabel.textContent = t("Maximum duration");
-  const maxSel = document.createElement("select");
-  for (const [value, label] of [[0, t("No limit")], [5, t("{n} seconds", { n: 5 })], [10, t("{n} seconds", { n: 10 })],
-    [15, t("{n} seconds", { n: 15 })], [30, t("{n} seconds", { n: 30 })]]) {
-    const option = document.createElement("option"); option.value = String(value); option.textContent = label; maxSel.appendChild(option);
-  }
-  maxRow.append(maxLabel, maxSel);
-  const maxNote = document.createElement("div"); maxNote.className = "ksg-note"; maxNote.textContent = t("Longer shots are split again at this length");
-  const skipSilRow = document.createElement("div"); skipSilRow.className = "ksg-f";
-  const silBox = document.createElement("input"); silBox.type = "checkbox";
-  const silLabel = document.createElement("span"); silLabel.textContent = t("Skip silent segments");
-  skipSilRow.append(silBox, silLabel);
-  adv.append(sensRow, sensNote, minRow, maxRow, maxNote, skipSilRow);
-
-  const exp = document.createElement("details");
-  const expSum = document.createElement("summary"); expSum.textContent = t("Export processing");
-  exp.appendChild(expSum);
-  const preciseRow = document.createElement("div"); preciseRow.className = "ksg-f";
-  const preciseBox = document.createElement("input"); preciseBox.type = "checkbox";
-  const preciseLabel = document.createElement("span"); preciseLabel.textContent = t("Frame-accurate trimming");
-  preciseRow.append(preciseBox, preciseLabel);
-  const preciseNote = document.createElement("div"); preciseNote.className = "ksg-note";
-  preciseNote.textContent = t("Re-encodes for frame-accurate edges; slower than the default stream copy");
-  exp.append(preciseRow, preciseNote);
-
-  const resetBtn = button(t("Restore defaults"));
-  const kbd = document.createElement("div"); kbd.className = "ksg-kbd";
-  kbd.textContent = t("Space play · I / O mark in / out · ← → step frame · Delete remove · Ctrl+A select all · Esc close");
-  set.append(setTitle, adv, exp, resetBtn, kbd);
-
-  el.append(hd, body, tlbar, ft, set);
+  el.append(hd, body, tlbar, ft);
   document.body.appendChild(el);
 
   // ---- 行为 ----
@@ -452,14 +511,15 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
   function paintCounts() {
     const picked = orderedSelected();
     const total = picked.reduce((sum, s) => sum + (s.end - s.start), 0);
-    tabAll.textContent = t("All {n}", { n: state.segments.length });
-    tabSel.textContent = t("Selected {n}", { n: picked.length });
+    setLabel(tabAll, t("All {n}", { n: state.segments.length }));
+    setLabel(tabSel, t("Selected {n}", { n: picked.length }));
     tabAll.classList.toggle("on", state.filter === "all");
     tabSel.classList.toggle("on", state.filter === "selected");
     countText.textContent = t("Selected {n} segments", { n: picked.length });
     hintText.textContent = t("Total {s}s · output in time order, one batch at a time", { s: secs(total) });
     addBtn.textContent = t("Add to node ({n})", { n: picked.length });
     addBtn.disabled = !picked.length || state.busy;
+    exportBtn.disabled = !picked.length || state.busy;
     clearSelBtn.disabled = !picked.length;
     selectAllBtn.disabled = !state.segments.length;
     clearBtn.disabled = !state.segments.length;
@@ -493,7 +553,7 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
     if (no) no.textContent = "#" + (order.get(seg.id) || "");
     const dur = card.querySelector(".ksg-dur");
     if (dur) dur.textContent = secs(seg.end - seg.start) + "s";
-    const metaRow = card.querySelector(".ksg-meta");
+    const metaRow = card.querySelector(".ksg-cmeta");
     if (metaRow) {
       metaRow.textContent = "";
       const range = document.createElement("span");
@@ -525,13 +585,13 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
     const no = document.createElement("span"); no.className = "ksg-no";
     const dur = document.createElement("span"); dur.className = "ksg-dur";
     const acts = document.createElement("div"); acts.className = "ksg-acts";
-    const previewBtn = button(t("Preview"), "");
+    const previewBtn = iconButton("eye", t("Preview"));
     previewBtn.onclick = (ev) => { ev.stopPropagation(); setCurrent(seg.id); playSegment(seg); };
-    const delBtn = button(t("Delete"), "");
+    const delBtn = iconButton("trash", t("Delete"));
     delBtn.onclick = (ev) => { ev.stopPropagation(); removeSegment(seg.id); };
     acts.append(previewBtn, delBtn);
     cover.append(img, no, dur, acts);
-    const metaRow = document.createElement("div"); metaRow.className = "ksg-meta";
+    const metaRow = document.createElement("div"); metaRow.className = "ksg-cmeta";
     card.append(cover, metaRow);
     card.onclick = () => { setCurrent(seg.id); toggle(seg.id); };
     paintCard(card, seg);
@@ -543,18 +603,16 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
     wall.textContent = "";
     cards.clear();
     const list = visibleSegments();
+    wall.classList.toggle("empty", !list.length);
     if (!list.length) {
       const empty = document.createElement("div"); empty.className = "ksg-empty";
       const text = document.createElement("div");
       text.textContent = state.filter === "selected"
         ? t("Nothing selected yet")
-        : t("Click Detect shots to split automatically, or press I / O while playing to mark a segment");
+        : state.settings.mode === "duration"
+          ? t("Click Split by duration to cut evenly, or press I / O while playing to mark a segment")
+          : t("Click Detect shots to split automatically, or press I / O while playing to mark a segment");
       empty.appendChild(text);
-      if (state.filter === "all") {
-        const cta = button(t("Detect shots"), "kd-btn kd-p");
-        cta.onclick = () => analyze();
-        empty.appendChild(cta);
-      }
       wall.appendChild(empty);
       return;
     }
@@ -657,7 +715,8 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
   }
 
   function setPlaying(playing) {
-    playBtn.textContent = playing ? t("Pause") : t("Play");
+    playBtn.innerHTML = playing ? ICONS.pause : ICONS.play;
+    setLabel(playBtn, playing ? t("Pause") : t("Play"));
   }
 
   function playFailed(error) {
@@ -858,7 +917,8 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
       if (state.duration && end > state.duration + 0.001) end = state.duration;
       if (end - start < MIN_LEN) continue;
       const confidence = Number(entry.confidence);
-      const parts = state.settings.maxDur > 0 && (end - start) > state.settings.maxDur + 1e-6
+      const parts = state.settings.mode !== "duration" && state.settings.maxDur > 0
+        && (end - start) > state.settings.maxDur + 1e-6
         ? Math.ceil((end - start) / state.settings.maxDur - 1e-9) : 1;
       const step = (end - start) / parts;
       for (let i = 0; i < parts; i += 1) {
@@ -882,6 +942,10 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
   function setBusy(busy) {
     state.busy = busy;
     detectBtn.disabled = busy;
+    modeShot.disabled = busy;
+    modeDur.disabled = busy;
+    secondsInput.disabled = busy;
+    tailSel.disabled = busy;
     prog.hidden = !busy;
     paintCounts();
   }
@@ -894,12 +958,22 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
 
   async function poll() {
     if (!state.jobId || state.closed) return;
+    const kind = state.jobKind || "analyze";
     try {
       const data = await request("/ps/video/segments/jobs/" + encodeURIComponent(state.jobId));
       const job = data.job;
       paintJob(job);
       if (job.status === "done") {
         clearInterval(state.timer); state.timer = null; state.jobId = null;
+        if (kind === "export") {
+          const count = Array.isArray(job.result && job.result.items) ? job.result.items.length : 0;
+          state.jobKind = "";
+          setBusy(false);
+          hintText.textContent = t("Export complete: {n} segments", { n: count });
+          kdToast(t("Exported {n} segments", { n: count }));
+          return;
+        }
+        state.jobKind = "";
         setBusy(false);
         acceptResult(job.result);
         await loadSilences();
@@ -910,12 +984,17 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
       }
       if (job.status === "error" || job.status === "cancelled") {
         clearInterval(state.timer); state.timer = null; state.jobId = null;
+        state.jobKind = "";
         setBusy(false);
-        hintText.textContent = job.status === "cancelled" ? t("Analysis cancelled") : t("Analysis failed");
+        const exportJob = kind === "export";
+        hintText.textContent = job.status === "cancelled"
+          ? (exportJob ? t("Export cancelled") : t("Analysis cancelled"))
+          : (exportJob ? t("Export failed") : t("Analysis failed"));
         if (job.error) kdToast(serverError(job.error));
       }
     } catch (e) {
       clearInterval(state.timer); state.timer = null; state.jobId = null;
+      state.jobKind = "";
       setBusy(false);
       kdToast(String(e.message || e));
     }
@@ -923,27 +1002,57 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
 
   async function analyze() {
     if (state.busy) return;
+    const settings = state.settings;
+    const mode = settings.mode === "duration" ? "duration" : "shot";
+    if (mode === "duration" && (!Number.isFinite(settings.seconds) || settings.seconds < 0.5 || settings.seconds > 600)) {
+      kdToast(t("Seconds per segment must be greater than 0"), true);
+      return;
+    }
+    state.jobKind = "analyze";
     setBusy(true);
     progBar.value = 0;
     progText.textContent = t("Preparing analysis");
     try {
-      const settings = state.settings;
-      const data = await request("/ps/video/segments/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...src, mode: "shot",
-          params: {
+      const params = mode === "duration"
+        ? { seconds: settings.seconds, tail: settings.tail }
+        : {
             engine: ENGINE[settings.precision] || "transnet",
             threshold: settings.sensitivity,
             min_scene_len: settings.minShot,
             adaptive: 2.5,
-          },
-        }),
+          };
+      const data = await request("/ps/video/segments/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...src, mode, params }),
       });
       state.jobId = data.job_id;
       state.timer = setInterval(poll, 600);
     } catch (e) {
+      state.jobKind = "";
+      setBusy(false);
+      kdToast(String(e.message || e));
+    }
+  }
+
+  async function exportSelected() {
+    if (state.busy) return;
+    const picked = orderedSelected();
+    if (!picked.length) { kdToast(t("Select at least one segment"), true); return; }
+    state.jobKind = "export";
+    setBusy(true);
+    progBar.value = 0;
+    progText.textContent = t("Preparing export");
+    try {
+      const data = await request("/ps/video/segments/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...src, mode: "copy", segments: picked.map((s) => ({ start: s.start, end: s.end })) }),
+      });
+      state.jobId = data.job_id;
+      state.timer = setInterval(poll, 600);
+    } catch (e) {
+      state.jobKind = "";
       setBusy(false);
       kdToast(String(e.message || e));
     }
@@ -958,14 +1067,31 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
     } catch (e) { console.warn("[kedou] cancel failed:", e); }
   }
 
+  function syncModeUI() {
+    const durationMode = state.settings.mode === "duration";
+    modeShot.classList.toggle("on", !durationMode);
+    modeDur.classList.toggle("on", durationMode);
+    precWrap.hidden = durationMode;
+    sensWrap.hidden = durationMode;
+    durWrap.hidden = !durationMode;
+    detectBtn.textContent = durationMode ? t("Split by duration") : t("Detect shots");
+    // 最短镜头 / 最长时长都是镜头检测专用，按时长分段时不显示。
+    for (const el of [minWrap, maxWrap]) el.hidden = durationMode;
+  }
+
   function syncSettings() {
     precSel.value = state.settings.precision;
+    const prec = PRECISION.find((option) => option.value === state.settings.precision);
+    precSel.title = prec ? t(prec.note) : "";
     sensInput.value = String(state.settings.sensitivity);
     sensValue.textContent = Number(state.settings.sensitivity).toFixed(2);
     minInput.value = String(state.settings.minShot);
     maxSel.value = String(state.settings.maxDur);
+    secondsInput.value = String(state.settings.seconds);
+    tailSel.value = state.settings.tail;
     silBox.checked = state.settings.skipSilence;
     preciseBox.checked = state.settings.precise;
+    syncModeUI();
   }
 
   // ---- 事件 ----
@@ -986,13 +1112,36 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
     paintTime();
   });
   closeBtn.onclick = () => closeSegPanel();
-  settingsBtn.onclick = (ev) => { ev.stopPropagation(); set.hidden = !set.hidden; };
   detectBtn.onclick = () => analyze();
+  modeShot.onclick = () => {
+    if (state.busy) return;
+    state.settings.mode = "shot";
+    syncSettings();
+    renderWall();
+  };
+  modeDur.onclick = () => {
+    if (state.busy) return;
+    state.settings.mode = "duration";
+    syncSettings();
+    renderWall();
+  };
+  secondsInput.onchange = () => {
+    const value = Number(secondsInput.value);
+    if (!Number.isFinite(value) || value < 0.5 || value > 600) {
+      secondsInput.value = String(state.settings.seconds);
+      kdToast(t("Seconds per segment must be greater than 0"), true);
+      return;
+    }
+    state.settings.seconds = value;
+    syncSettings();
+  };
+  tailSel.onchange = () => {
+    state.settings.tail = ["keep", "merge", "drop"].includes(tailSel.value) ? tailSel.value : "keep";
+    syncSettings();
+  };
   cancelBtn.onclick = () => cancelJob();
   precSel.onchange = () => {
-    const picked = PRECISION.find((option) => option.value === precSel.value);
     state.settings.precision = precSel.value;
-    if (picked) state.settings.sensitivity = picked.threshold;
     syncSettings();
   };
   // 进度条拖动：拖动时只移动播放头，松手才真正 seek，避免频繁写 currentTime。
@@ -1037,12 +1186,20 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
     kdToast(t("Added {n} segments to the node", { n: count }));
   };
   previewSegBtn.onclick = () => { const seg = currentSeg(); if (seg) playSegment(seg); };
+  exportBtn.onclick = () => exportSelected();
   deleteSegBtn.onclick = () => { if (state.currentId) removeSegment(state.currentId); };
   inInput.onchange = () => { const seg = currentSeg(); if (seg) updateSegment(seg, { start: Number(inInput.value) }); };
   outInput.onchange = () => { const seg = currentSeg(); if (seg) updateSegment(seg, { end: Number(outInput.value) }); };
   durInput.onchange = () => { const seg = currentSeg(); if (seg) updateSegment(seg, { length: Number(durInput.value) }); };
-  zoomIn.onclick = () => { state.zoom = ZOOMS[Math.min(ZOOMS.length - 1, ZOOMS.indexOf(state.zoom) + 1)]; renderTimeline(); };
-  zoomOut.onclick = () => { state.zoom = ZOOMS[Math.max(0, ZOOMS.indexOf(state.zoom) - 1)]; renderTimeline(); };
+  const setZoom = (value) => {
+    state.zoom = value;
+    const index = ZOOMS.indexOf(value);
+    zoomSlider.value = String(index < 0 ? 0 : index);
+    renderTimeline();
+  };
+  zoomIn.onclick = () => setZoom(ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, ZOOMS.indexOf(state.zoom)) + 1)]);
+  zoomOut.onclick = () => setZoom(ZOOMS[Math.max(0, ZOOMS.indexOf(state.zoom) - 1)]);
+  zoomSlider.oninput = () => setZoom(ZOOMS[Number(zoomSlider.value)] || 1);
   sensInput.oninput = () => { state.settings.sensitivity = Number(sensInput.value); syncSettings(); };
   minInput.onchange = () => { state.settings.minShot = clamp(Number(minInput.value) || 0.5, 0.2, 30); syncSettings(); };
   maxSel.onchange = () => { state.settings.maxDur = Number(maxSel.value) || 0; };
@@ -1053,7 +1210,7 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
   };
   preciseBox.onchange = () => { state.settings.precise = preciseBox.checked; };
   resetBtn.onclick = () => {
-    state.settings = { precision: "balanced", sensitivity: 0.5, minShot: 0.5, maxDur: 0, skipSilence: false, precise: false };
+    state.settings = { mode: state.settings.mode, ...DEFAULT_SETTINGS };
     syncSettings();
   };
 
@@ -1108,15 +1265,6 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
   tlInner.addEventListener("pointerup", endDrag);
   tlInner.addEventListener("pointercancel", endDrag);
 
-  // 设置面板：点面板外任意处即收回（点设置按钮本身由它自己处理，避免闪开闪关）。
-  const onDocPointer = (ev) => {
-    if (set.hidden) return;
-    const target = ev.target;
-    if (target && target.closest && (target.closest(".ksg-set") || target.closest(".ksg-setbtn"))) return;
-    set.hidden = true;
-  };
-  document.addEventListener("pointerdown", onDocPointer, true);
-
   const onKey = (ev) => {
     if (state.closed) return;
     if (ev.key === "Escape") { closeSegPanel(); return; }
@@ -1144,7 +1292,6 @@ export function openSegPanel(anchor, item, onAdd, options = {}) {
     state.coverToken += 1;
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
     window.removeEventListener("keydown", onKey, true);
-    document.removeEventListener("pointerdown", onDocPointer, true);
     io.disconnect();
     try { video.pause(); } catch (e) { /* 已销毁 */ }
     el.remove();

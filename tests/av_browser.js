@@ -27,7 +27,7 @@
   const rounded = (value) => Math.round(value * 10) / 10;
   const measureCard = (node) => {
     const ui = node.__kdAVUI, card = ui.card, top = card.querySelector(".kav-top") || card.querySelector(".kd-top");
-    const cr = card.getBoundingClientRect(), fr = card.querySelector(".kav-foot").getBoundingClientRect();
+    const cr = card.getBoundingClientRect(), foot = card.querySelector(".kav-foot");
     const body = ui.body, list = ui.sections.video.list;
     return {
       viewport: [window.innerWidth, window.innerHeight], nodeSize: node.size.slice(),
@@ -46,7 +46,8 @@
       slotsVGap: rounded(ui.sections.audio.box.getBoundingClientRect().top - ui.sections.video.box.getBoundingClientRect().bottom),
       clearHidden: ["video", "audio"].map((slot) => ui.sections[slot].clear.hidden),
       sameHidden: ["video", "audio"].map((slot) => ui.sections[slot].same.hidden),
-      footGap: rounded(cr.bottom - fr.bottom), footFlexShrink: getComputedStyle(card.querySelector(".kav-foot")).flexShrink,
+      footGap: foot ? rounded(cr.bottom - foot.getBoundingClientRect().bottom) : 0,
+      footFlexShrink: foot ? getComputedStyle(foot).flexShrink : "0",
       body: [body.clientHeight, body.scrollHeight], bodyOverflowY: getComputedStyle(body).overflowY,
       list: { clientHeight: list.clientHeight, scrollHeight: list.scrollHeight, items: list.childElementCount,
         maxHeight: getComputedStyle(list).maxHeight, overflowY: getComputedStyle(list).overflowY,
@@ -796,28 +797,6 @@
       Array.from({ length: 10 }, (_, i) => "multi-" + i + ".mp4"));
     test("普通模式仍只输出前八组", A.pairCount(A.readState(uploadNode)), 8);
     window.__app.graph._nodes = window.__app.graph._nodes.filter((n) => n !== uploadNode);
-
-    const setNode = new AVNode(); setNode.id = 819;
-    window.__app.graph._nodes.push(setNode);
-    const setState = A.readState(setNode);
-    setState.videos = [video("set-one.mp4"), video("set-two.mp4")];
-    setState.audios = [audio("set.wav")];
-    A.writeState(setNode, setState); A.build(setNode);
-    setNode.__kdAVUI.setsBtn.click();
-    let setsMenu = await waitFor(() => document.querySelector(".kd-setsmenu"));
-    setsMenu.querySelector(".kd-sets-save input").value = "AV demo";
-    setsMenu.querySelector(".kd-sets-save .kd-p").click();
-    await waitFor(() => [...document.querySelectorAll(".kd-setsrow")].some((row) => row.textContent.includes("AV demo")));
-    test("音视频排列可保存", [...document.querySelectorAll(".kd-setsrow")].some((row) => row.textContent.includes("AV demo")), true);
-    const clearedSetState = A.readState(setNode);
-    clearedSetState.videos = []; clearedSetState.audios = [];
-    A.writeState(setNode, clearedSetState); setNode.__kdAVUI.render();
-    setNode.__kdAVUI.setsBtn.click();
-    setsMenu = await waitFor(() => document.querySelector(".kd-setsmenu .kd-setsrow"));
-    setsMenu.querySelector(".kd-setsrow .kd-btn").click(); await sleep(30);
-    test("音视频排列可加载并恢复列表", [A.readState(setNode).videos.map((x) => x.filename),
-      A.readState(setNode).audios.map((x) => x.filename)], [["set-one.mp4", "set-two.mp4"], ["set.wav"]]);
-    window.__app.graph._nodes = window.__app.graph._nodes.filter((n) => n !== setNode);
 
     st = A.readState(node); st.videos = [video("only.mp4")]; st.audios = [audio("a1.wav"), audio("a2.wav")];
     st.output_mode = "frames"; st.batch = true; st.cursor = 0; A.writeState(node, st); ui.render();

@@ -44,7 +44,6 @@ const AV_CSS = [
   ".kav-item-del{position:absolute;right:3px;bottom:3px;width:18px;height:18px;border:0;border-radius:5px;",
   "background:rgba(0,0,0,.65);color:#fff;cursor:pointer;font-size:13px;line-height:16px;}",
   ".kav-empty{grid-column:1/-1;font-size:11px;color:var(--descrip-text,#9a9aa6);padding:8px 4px;text-align:center;}",
-  ".kav-foot{display:flex;align-items:center;gap:6px;padding:7px 8px;border-top:1px solid var(--border-color,#3a3a44);flex-shrink:0;}",
   ".kav-fbtn{padding:4px 8px;line-height:1;}",
   ".kav-fpop{position:fixed;z-index:60;width:246px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;",
   "background:var(--interface-panel-surface,#20222a);border:1px solid var(--interface-stroke,#3a3a44);",
@@ -58,7 +57,6 @@ const AV_CSS = [
   ".kav-fpop select{width:128px;padding:2px 4px;border-radius:6px;border:1px solid var(--border-color,#3a3a44);",
   "background:var(--comfy-input-bg,#1a1c22);color:var(--fg-color,#e7e7ea);font:inherit;font-size:11px;}",
   ".kav-fpop select:focus{outline:1px solid var(--p-primary-color,#4a7dff);outline-offset:0;}",
-  ".kav-run{margin-left:auto;}",
   ".kav-lib-preview{width:100%;height:74px;object-fit:cover;border-radius:6px;background:#181820;}",
   ".kd-grid .kd-cell{min-width:0;padding:0;}",
   ".kd-libbody.kd-grid{grid-auto-rows:120px;}",
@@ -2174,9 +2172,6 @@ function build(node) {
   const videoAudioCb = document.createElement("input"); videoAudioCb.type = "checkbox";
   const videoAudioI = document.createElement("i");
   videoAudioLabel.append(videoAudioCb, videoAudioI, document.createTextNode(t("Video built-in audio")));
-  const setsBtn = document.createElement("button");
-  setsBtn.type = "button"; setsBtn.className = "kd-btn"; setsBtn.textContent = t("Arrangements");
-  setsBtn.title = t("Save or load an AV arrangement");
   top.append(title, topCount, batchLabel, selectLabel, videoAudioLabel, mode);
   const body = document.createElement("div"); body.className = "kav-body";
   const slots = document.createElement("div"); slots.className = "kav-slots";
@@ -2279,13 +2274,13 @@ function build(node) {
       list.querySelectorAll(".kav-item").forEach((el) => { el.style.opacity = ""; el.classList.remove("drag-over"); });
     });
   }
-  const foot = document.createElement("div"); foot.className = "kav-foot";
   // 帧参数弹层：节点顶部已经排满开关和模式按钮，4 个帧参数塞不进去，
   // 改成锚定在齿轮按钮上的浮层；挂到 body 上，避免被卡片 overflow 裁掉。
   const frameBtn = document.createElement("button");
   frameBtn.type = "button"; frameBtn.className = "kd-btn kav-fbtn";
   frameBtn.textContent = "⚙";
   frameBtn.title = t("Frame settings");
+  top.prepend(frameBtn);
 
   const fpop = document.createElement("div");
   fpop.className = "kav-fpop"; fpop.hidden = true;
@@ -2396,12 +2391,13 @@ function build(node) {
   frameBtn.onclick = openFramePop;
 
   const run = document.createElement("button"); run.type = "button"; run.className = "kd-btn kd-p kav-run"; run.textContent = t("Run");
-  foot.append(setsBtn, frameBtn, run); card.append(top, body, foot);
+  mode.append(run);
+  card.append(top, body);
   node.addDOMWidget("kedou_av", "div", card, { getMinHeight: () => 260, hideOnZoom: false, serialize: false });
   const domW = node.widgets.find((w) => w.name === "kedou_av");
   if (domW) { domW.serialize = false; if (domW.options) domW.options.serialize = false; }
   try { node.setSize([Math.max(Number(node.size && node.size[0]) || 0, 460), 300]); } catch (_) {}
-  const ui = { card, body, top, topCount, setsBtn, frameBtn, fpop, videoMode, framesMode, selectCb, batchCb, videoAudioCb, sections, run };
+  const ui = { card, body, top, topCount, frameBtn, fpop, videoMode, framesMode, selectCb, batchCb, videoAudioCb, sections, run };
   node.__kdAVUI = ui;
   ui.render = render;
 
@@ -2513,17 +2509,6 @@ function build(node) {
   selectCb.onchange = () => mutate((st) => { st.select = selectCb.checked; });
   batchCb.onchange = () => mutate((st) => { st.batch = batchCb.checked; st.cursor = 0; });
   videoAudioCb.onchange = () => mutate((st) => { st.video_audio = videoAudioCb.checked; });
-  setsBtn.onclick = () => {
-    if (node.__kdAVRun) return;
-    openAvSetsMenu(node, setsBtn, (item) => mutate((st) => {
-      st.videos = item.videos; st.audios = item.audios;
-      st.picked_videos = item.picked_videos; st.picked_audios = item.picked_audios;
-      st.select = item.select; st.batch = item.batch; st.cursor = 0;
-      st.output_mode = item.output_mode; st.video_audio = item.video_audio;
-      st.frame_options = item.frame_options;
-      st.port_order = []; st.hidden_links = {}; st.legacy_pairs = false; delete st.pairs;
-    }));
-  };
 
   function render() {
     closeAvSetsMenu(node);
@@ -2735,7 +2720,7 @@ async function runAV(node) {
   const token = { cancelled: false };
   node.__kdAVRun = token;
   const ui = node.__kdAVUI;
-  const topControls = ui && [ui.videoMode, ui.framesMode, ui.selectCb, ui.batchCb, ui.videoAudioCb, ui.setsBtn];
+  const topControls = ui && [ui.videoMode, ui.framesMode, ui.selectCb, ui.batchCb, ui.videoAudioCb];
   const savedTop = topControls && topControls.map((el) => ({ el, disabled: !!el.disabled }));
   if (ui) {
     ui.body.inert = true;

@@ -15,5 +15,6 @@
 - **跨机器怎么办**：靠仓库外备份与 Hindsight（NAS `kedou` bank），**不从 git 仓库取记忆**；换机器接手先读这里 + 本地 `MEMORY.md` + 最近一份日志，别重新问已经答过的问题。
 ## 运行环境
 
-- 仓库 `D:\Git\ComfyUI_KeDou`；运行实例 `E:\ComfyUI-Kedou-v1\ComfyUI\custom_nodes\ComfyUI_KeDou`，两端要同步。
-- 跑测试用 `E:\ComfyUI-Kedou-v1\python_embeded\python.exe`，不要用 WorkBuddy 自带 python（无 aiohttp / pytest）。
+- 仓库 `D:\Git\ComfyUI_KeDou`；运行实例 `D:\ComfyUI_KeDou_v1\ComfyUI\custom_nodes\ComfyUI_KeDou`（当前 8188 实际启动的就是它）。
+  **改完代码两边都要同步**：`D:\ComfyUI_KeDou_v1\ComfyUI\custom_nodes\ComfyUI_KeDou` 和 `E:\ComfyUI-Kedou-v1\ComfyUI\custom_nodes\ComfyUI_KeDou` 都更新，别只同步一边。
+- 跑测试用 `D:\ComfyUI_KeDou_v1\python_embeded\python.exe`（或 `E:\ComfyUI-Kedou-v1\python_embeded\python.exe`），不要用 WorkBuddy 自带 python（无 aiohttp / pytest）。
